@@ -187,7 +187,7 @@ dev = [
     "aresponses==3.0.0",
     "bandit==1.9.4",
     "black==26.10.1",
-    "blacken-docs==1.20.0",
+    "blacken-docs==1.21.0",
     "codespell==2.4.3",
     "covdefaults==2.3.0",
     "coverage==7.17.5",
