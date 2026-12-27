@@ -1816,3 +1816,15 @@ async def test_multiple_resolutions_are_sequential_and_return_a_tuple() -> None:
     assert [item.availability.kind for item in result] == ["heating", "hot_water"]
     assert all(item.availability.enabled for item in result)
     assert seen == ["6224,6225,6226", ",".join(IDS), ",".join(hot_water_ids)]
+
+
+async def test_table_probe_leaves_other_destination_status_untouched() -> None:
+    """Rows from one bus destination say nothing about another destination."""
+    subject, request, _ = resolver()
+    other = ((("9001", "Monday"),), 7)
+    subject._table_statuses[other] = ("match", False)
+    request.side_effect = [{"9001": None}]
+
+    await subject._table_response(("9001",), 0, _TableProbeCache())
+
+    assert subject._table_statuses[other] == ("match", False)
