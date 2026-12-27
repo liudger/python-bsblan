@@ -21,7 +21,7 @@ class ScheduleProfileIdentity(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
-    firmware_version: str
+    firmware_version: str | None
     bus: Literal["BSB", "LPB"]
     destination: int
     controller: str
@@ -29,10 +29,21 @@ class ScheduleProfileIdentity(BaseModel):
     variant: int
     table: str
 
-    @field_validator("firmware_version", "controller", "table")
+    @field_validator("firmware_version")
+    @classmethod
+    def require_firmware_text(cls, value: str | None) -> str | None:
+        """Treat only None as wildcard; reject empty firmware-version strings."""
+        if value is None:
+            return value
+        if not value.strip():
+            msg = "Profile identity requires nonempty text"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("controller", "table")
     @classmethod
     def require_text(cls, value: str) -> str:
-        """Reject absent provenance scope rather than accepting wildcard matches."""
+        """Reject blank scope fields that would undermine exact matching."""
         if not value.strip():
             msg = "Profile identity requires nonempty text"
             raise ValueError(msg)
@@ -66,6 +77,9 @@ class ScheduleProfile(BaseModel):
         """Require certification for at least one schedule group."""
         if not self.mappings.heating and self.mappings.hot_water is None:
             msg = "Profile requires at least one schedule mapping"
+            raise ValueError(msg)
+        if self.identity.firmware_version is None and not self.table_parameters:
+            msg = "Firmware wildcard profiles require a complete table signature"
             raise ValueError(msg)
         if self.table_parameters:
             mappings = tuple(self.mappings.heating.values()) + (
@@ -184,7 +198,7 @@ STANDARD_SCHEDULE_PROFILES: tuple[ScheduleProfile, ...] = (
         id="rvs21-211-127-integer-20251124",
         evidence="docs/schedule-profiles.md#verified-rvs21-profile",
         identity=ScheduleProfileIdentity(
-            firmware_version="5.0.82-20251124154226",
+            firmware_version=None,
             bus="BSB",
             destination=0,
             controller="RVS21.831F/127",
@@ -211,10 +225,10 @@ STANDARD_SCHEDULE_PROFILES: tuple[ScheduleProfile, ...] = (
         ),
     ),
     ScheduleProfile(
-        id="rvs21-211-127-decimal-20260316",
+        id="rvs21-211-127-decimal",
         evidence="docs/schedule-profiles.md#decimal-rvs21-profile",
         identity=ScheduleProfileIdentity(
-            firmware_version="5.1.1-20260316232429",
+            firmware_version=None,
             bus="BSB",
             destination=0,
             controller="RVS21.831F/127",

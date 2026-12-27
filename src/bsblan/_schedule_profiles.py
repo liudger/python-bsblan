@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal
+from dataclasses import field as dataclass_field
+from typing import TYPE_CHECKING, Any, Literal, cast
 
+from ._permissions import read_write_permission
 from ._schedule_tables import TableKey, TableStatus, table_status
 from .exceptions import (
     BSBLANInvalidParameterError,
@@ -29,6 +30,67 @@ if TYPE_CHECKING:
     from .schedule_profiles import ScheduleProfile
 
 
+type _TableSignatureKey = tuple[tuple[tuple[str, str], ...], int]
+_MISSING_TABLE_ROW = object()
+
+
+@dataclass(frozen=True)
+class _ProfileCandidateState:
+    """Capture the profile alternatives used to justify one selected mapping."""
+
+    profile_id: str
+    table_signature: _TableSignatureKey | None
+    firmware_independent: bool
+    status: TableStatus
+
+
+@dataclass(frozen=True)
+class _MarkerCandidateState:
+    """Retain competing Tuesday markers for later fresh-row revalidation."""
+
+    profile_id: str
+    table_signature: _TableSignatureKey
+    parameter: str
+    expected_name: str
+
+
+@dataclass
+class _TableProbeCache:
+    """Reuse a response only while no later JC request can have superseded it."""
+
+    responses: dict[TableKey, dict[str, Any]] = dataclass_field(default_factory=dict)
+    latest_key: TableKey | None = None
+    rows: dict[tuple[str, int], Any] = dataclass_field(default_factory=dict)
+    permissions: dict[tuple[str, int], dict[str, Any] | None] = dataclass_field(
+        default_factory=dict
+    )
+    marker_selections: dict[tuple[ScheduleKind, int | None], _MarkerSelection] = (
+        dataclass_field(default_factory=dict)
+    )
+    invalidated_marker_selections: set[tuple[ScheduleKind, int | None]] = (
+        dataclass_field(default_factory=set)
+    )
+
+
+@dataclass(frozen=True)
+class _MarkerSelection:
+    """Persist a successful marker decision for cross-call invalidation."""
+
+    profile_id: str
+    table_signature: _TableSignatureKey
+    candidates: tuple[_MarkerCandidateState, ...]
+
+
+@dataclass(frozen=True)
+class _ScheduleProofRevision:
+    """Version the table signatures and marker choice that justified a result."""
+
+    epoch: int
+    signatures: tuple[tuple[_TableSignatureKey, int], ...]
+    marker_group: tuple[ScheduleKind, int | None] | None = None
+    marker_revision: int = 0
+
+
 @dataclass(frozen=True)
 class _ScheduleResolution:
     """Keep the verified mapping and exact probe response together internally."""
@@ -37,6 +99,10 @@ class _ScheduleResolution:
     mapping: ScheduleMapping | None = None
     response: dict[str, Any] | None = None
     structure: dict[str, Any] | None = None
+    table_signature: _TableSignatureKey | None = None
+    candidates: tuple[_ProfileCandidateState, ...] = ()
+    marker_candidates: tuple[_MarkerCandidateState, ...] = ()
+    proof_revision: _ScheduleProofRevision | None = None
 
 
 @dataclass(frozen=True)
@@ -123,16 +189,94 @@ def _controller_values(response: dict[str, Any]) -> tuple[list[str] | None, str]
 
 
 def _selection_failure(
-    verified_count: int, *, incomplete: bool
+    verified_count: int,
+    *,
+    incomplete: bool,
+    firmware_independent_candidates: bool,
 ) -> tuple[Literal["retry", "unknown", "incompatible"], str] | None:
     """Require conclusive and unique table evidence before selecting a profile."""
-    if incomplete:
+    if incomplete and not firmware_independent_candidates:
         return "retry", "table_incomplete"
     if verified_count > 1:
         return "unknown", "profile_ambiguous"
-    if verified_count == 0:
-        return "incompatible", "table_incompatible"
-    return None
+    if verified_count == 1:
+        return None
+    if incomplete:
+        return "retry", "table_incomplete"
+    return "incompatible", "table_incompatible"
+
+
+def _profile_table_signature(
+    profile: ScheduleProfile, mapping: ScheduleMapping
+) -> _TableSignatureKey | None:
+    """Return this group's declared signature, if it has an active-table check."""
+    if not profile.table_parameters:
+        return None
+    names = dict(profile.table_parameters)
+    expected = tuple(
+        (getattr(mapping, day), names[getattr(mapping, day)]) for day in WEEKDAYS
+    )
+    return expected, profile.identity.destination
+
+
+def _prior_table_status(
+    response: dict[str, Any],
+    expected: tuple[tuple[str, str], ...],
+    destination: int,
+    requested_ids: tuple[str, ...],
+    previous_status: TableStatus,
+) -> TableStatus | None:
+    """Use overlapping fresh rows to update a prior signature conservatively."""
+    requested = set(requested_ids)
+    overlapping = tuple((param, name) for param, name in expected if param in requested)
+    if not overlapping:
+        return None
+    if len(overlapping) == len(expected):
+        try:
+            return table_status(response, expected, destination)
+        except BSBLANMalformedResponseError:
+            return "retry"
+    if previous_status == "retry":
+        return "retry"
+    outcomes: list[TableStatus] = []
+    for param, name in overlapping:
+        if param not in response:
+            if previous_status == "incompatible":
+                outcomes.append("retry")
+            continue
+        try:
+            outcomes.append(table_status(response, ((param, name),), destination))
+        except BSBLANMalformedResponseError:
+            outcomes.append("retry")
+    status: TableStatus | None = None
+    if "retry" in outcomes:
+        status = "retry"
+    elif "incompatible" in outcomes:
+        status = "incompatible"
+    elif previous_status == "incompatible":
+        status = "retry"
+    return status
+
+
+def _is_decimal_parameter_id(param: str) -> bool:
+    """Treat dotted parameter IDs as decimal rows without numeric coercion."""
+    return "." in param
+
+
+def _ordered_unique_parameters(parameters: tuple[str, ...]) -> tuple[str, ...]:
+    """Keep one probe per ID while prioritizing decimal rows before integer rows."""
+    seen: set[str] = set()
+    decimal: list[str] = []
+    integer: list[str] = []
+    for param in parameters:
+        if param in seen:
+            continue
+        seen.add(param)
+        if _is_decimal_parameter_id(param):
+            decimal.append(param)
+        else:
+            integer.append(param)
+    return (*decimal, *integer)
 
 
 class ScheduleProfileResolver:
@@ -154,13 +298,36 @@ class ScheduleProfileResolver:
         self._table = table
         self._guard = guard
         self._identity_key: object = None
-        self._table_facts: dict[TableKey, str] = {}
+        self._table_statuses: dict[_TableSignatureKey, tuple[TableStatus, bool]] = {}
+        self._signature_revisions: dict[_TableSignatureKey, int] = {}
+        self._table_epoch = 0
+        self._latest_table_rows: dict[tuple[str, int], Any] = {}
+        self._marker_selections: dict[
+            tuple[ScheduleKind, int | None], _MarkerSelection
+        ] = {}
+        self._marker_revisions: dict[tuple[ScheduleKind, int | None], int] = {}
         self._table_revision = 0
 
     @property
     def identity_key(self) -> object:
-        """Return the latest fully observed installation identity for cache guards."""
+        """Return the latest installation identity and observed table revision."""
         return self._identity_key, self._table_revision
+
+    @property
+    def cache_identity_key(self) -> object:
+        """Return cache-wide identity, excluding group-local signature changes."""
+        return self._identity_key, self._table_epoch
+
+    def proof_is_current(self, resolution: _ScheduleResolution) -> bool:
+        """Check only the table evidence that justified a cached resolution."""
+        if resolution.proof_revision is None:
+            return True
+        return resolution.proof_revision == self._proof_revision(
+            resolution.table_signature,
+            resolution.candidates,
+            resolution.marker_candidates,
+            (resolution.availability.kind, resolution.availability.circuit),
+        )
 
     async def _checked_request(
         self, params: dict[str, str] | None = None, *, base_path: str | None = None
@@ -217,60 +384,458 @@ class ScheduleProfileResolver:
         if not groups:
             return ()
         identity, reason = await self._identity()
-        self._identity_key = tuple(identity.items()) if identity is not None else None
-        tables: dict[TableKey, _TableProbe] = {}
+        identity_key = tuple(identity.items()) if identity is not None else None
+        if self._identity_key is not None and identity_key != self._identity_key:
+            self._table_statuses.clear()
+            self._signature_revisions.clear()
+            self._table_epoch += 1
+            self._latest_table_rows.clear()
+            self._marker_selections.clear()
+            self._marker_revisions.clear()
+            self._table_revision += 1
+        self._identity_key = identity_key
+        tables = _TableProbeCache()
         resolutions = []
         for kind, circuit in groups:
-            resolutions.append(
-                await self._resolve(kind, circuit, identity, reason, tables)
+            resolution = await self._resolve(kind, circuit, identity, reason, tables)
+            resolutions.append(resolution)
+            if (
+                resolution.availability.enabled
+                and resolution.marker_candidates
+                and resolution.table_signature is not None
+                and resolution.availability.profile_id is not None
+            ):
+                group = (kind, circuit)
+                tables.marker_selections[group] = _MarkerSelection(
+                    resolution.availability.profile_id,
+                    resolution.table_signature,
+                    resolution.marker_candidates,
+                )
+        return self._finalize_batch(tuple(resolutions), tables)
+
+    def _finalize_batch(
+        self,
+        resolutions: tuple[_ScheduleResolution, ...],
+        tables: _TableProbeCache,
+    ) -> tuple[_ScheduleResolution, ...]:
+        """Do not publish mappings contradicted by later table or marker rows."""
+        finalized = []
+        for resolution in resolutions:
+            if not resolution.availability.enabled or not resolution.candidates:
+                finalized.append(resolution)
+                continue
+            group = (resolution.availability.kind, resolution.availability.circuit)
+            if group in tables.invalidated_marker_selections:
+                availability = resolution.availability.model_copy(
+                    update={"status": "retry", "reason": "discovery_invalidated"}
+                )
+                finalized.append(_ScheduleResolution(availability))
+                continue
+            marker_failure = self._marker_selection_failure(resolution, tables)
+            if marker_failure is not None:
+                status, reason = marker_failure
+                availability = resolution.availability.model_copy(
+                    update={"status": status, "reason": reason}
+                )
+                finalized.append(_ScheduleResolution(availability))
+                continue
+            candidates = []
+            for candidate in resolution.candidates:
+                if candidate.table_signature is None:
+                    status = candidate.status
+                else:
+                    current = self._table_statuses.get(candidate.table_signature)
+                    status = "retry" if current is None else current[0]
+                candidates.append((candidate, status))
+            verified = tuple(
+                candidate for candidate, status in candidates if status == "match"
             )
-        return tuple(resolutions)
+            incomplete = any(status == "retry" for _, status in candidates)
+            failure = _selection_failure(
+                len(verified),
+                incomplete=incomplete,
+                firmware_independent_candidates=all(
+                    candidate.firmware_independent for candidate, _ in candidates
+                ),
+            )
+            if failure is not None:
+                status, reason = failure
+                availability = resolution.availability.model_copy(
+                    update={"status": status, "reason": reason}
+                )
+                finalized.append(_ScheduleResolution(availability))
+                continue
+            winner = verified[0]
+            if (
+                winner.profile_id != resolution.availability.profile_id
+                or winner.table_signature != resolution.table_signature
+            ):
+                availability = resolution.availability.model_copy(
+                    update={
+                        "status": "retry",
+                        "reason": "discovery_invalidated",
+                    }
+                )
+                finalized.append(_ScheduleResolution(availability))
+                continue
+            signature_dependency = (
+                resolution.table_signature is not None
+                or any(
+                    candidate.table_signature is not None
+                    for candidate in resolution.candidates
+                )
+                or bool(resolution.marker_candidates)
+            )
+            proof_revision = self._proof_revision(
+                resolution.table_signature,
+                resolution.candidates,
+                resolution.marker_candidates,
+                (resolution.availability.kind, resolution.availability.circuit),
+            )
+            if signature_dependency and resolution.proof_revision != proof_revision:
+                availability = resolution.availability.model_copy(
+                    update={"status": "retry", "reason": "discovery_invalidated"}
+                )
+                finalized.append(_ScheduleResolution(availability))
+                continue
+            finalized.append(resolution)
+        for resolution in finalized:
+            if (
+                resolution.availability.enabled
+                and resolution.marker_candidates
+                and resolution.table_signature is not None
+                and resolution.availability.profile_id is not None
+            ):
+                group = (resolution.availability.kind, resolution.availability.circuit)
+                self._marker_selections[group] = _MarkerSelection(
+                    resolution.availability.profile_id,
+                    resolution.table_signature,
+                    resolution.marker_candidates,
+                )
+        return tuple(finalized)
+
+    def _proof_revision(
+        self,
+        table_signature: _TableSignatureKey | None,
+        candidates: tuple[_ProfileCandidateState, ...],
+        marker_candidates: tuple[_MarkerCandidateState, ...],
+        marker_group: tuple[ScheduleKind, int | None] | None = None,
+    ) -> _ScheduleProofRevision:
+        """Snapshot only signatures whose evidence selected this resolution."""
+        signatures = []
+        for signature in (
+            table_signature,
+            *(candidate.table_signature for candidate in candidates),
+            *(candidate.table_signature for candidate in marker_candidates),
+        ):
+            if signature is not None and signature not in signatures:
+                signatures.append(signature)
+        return _ScheduleProofRevision(
+            self._table_epoch,
+            tuple(
+                (signature, self._signature_revisions.get(signature, 0))
+                for signature in signatures
+            ),
+            marker_group,
+            self._marker_revisions.get(marker_group, 0)
+            if marker_group is not None
+            else 0,
+        )
+
+    @staticmethod
+    def _marker_selection_failure(
+        resolution: _ScheduleResolution, tables: _TableProbeCache
+    ) -> tuple[Literal["retry", "unknown", "incompatible"], str] | None:
+        """Fail closed if later rows change the marker-selected wildcard winner."""
+        return ScheduleProfileResolver._marker_state_failure(
+            resolution.availability.profile_id,
+            resolution.table_signature,
+            resolution.marker_candidates,
+            tables.rows,
+        )
+
+    @staticmethod
+    def _marker_state_failure(
+        profile_id: str | None,
+        table_signature: _TableSignatureKey | None,
+        candidates: tuple[_MarkerCandidateState, ...],
+        rows: dict[tuple[str, int], Any],
+    ) -> tuple[Literal["retry", "unknown", "incompatible"], str] | None:
+        """Compare current rows with the exact selected profile and table layout."""
+        if not candidates or table_signature is None:
+            return None
+        decimal_matches: list[_MarkerCandidateState] = []
+        integer_matches: list[_MarkerCandidateState] = []
+        incomplete = False
+        for candidate in candidates:
+            row = rows.get(
+                (candidate.parameter, candidate.table_signature[1]),
+                _MISSING_TABLE_ROW,
+            )
+            status = (
+                "retry"
+                if row is _MISSING_TABLE_ROW
+                else table_status(
+                    {candidate.parameter: row},
+                    ((candidate.parameter, candidate.expected_name),),
+                    candidate.table_signature[1],
+                )
+            )
+            if status == "match":
+                bucket = (
+                    decimal_matches
+                    if _is_decimal_parameter_id(candidate.parameter)
+                    else integer_matches
+                )
+                bucket.append(candidate)
+            incomplete |= status == "retry"
+        selected = decimal_matches or integer_matches
+        if len(selected) > 1:
+            return "unknown", "profile_ambiguous"
+        if not selected:
+            return (
+                ("retry", "table_incomplete")
+                if incomplete
+                else ("incompatible", "table_incompatible")
+            )
+        if (
+            selected[0].profile_id != profile_id
+            or selected[0].table_signature != table_signature
+        ):
+            return "retry", "discovery_invalidated"
+        return None
+
+    def _revalidate_cached_markers(self, tables: _TableProbeCache) -> None:
+        """Invalidate cached and in-progress trust when fresh JC rows change markers."""
+        for group, selection in tuple(self._marker_selections.items()):
+            try:
+                failure = self._marker_state_failure(
+                    selection.profile_id,
+                    selection.table_signature,
+                    selection.candidates,
+                    self._latest_table_rows,
+                )
+            except BSBLANMalformedResponseError:
+                self._table_statuses.clear()
+                self._signature_revisions.clear()
+                self._table_epoch += 1
+                self._marker_selections.clear()
+                self._marker_revisions.clear()
+                self._table_revision += 1
+                raise
+            if failure is not None:
+                del self._marker_selections[group]
+                self._marker_revisions[group] = self._marker_revisions.get(group, 0) + 1
+                self._table_revision += 1
+        for group, selection in tables.marker_selections.items():
+            if group in tables.invalidated_marker_selections:
+                continue
+            try:
+                failure = self._marker_state_failure(
+                    selection.profile_id,
+                    selection.table_signature,
+                    selection.candidates,
+                    self._latest_table_rows,
+                )
+            except BSBLANMalformedResponseError:
+                self._table_statuses.clear()
+                self._signature_revisions.clear()
+                self._table_epoch += 1
+                self._marker_selections.clear()
+                self._marker_revisions.clear()
+                tables.invalidated_marker_selections.add(group)
+                self._table_revision += 1
+                raise
+            if failure is not None:
+                tables.invalidated_marker_selections.add(group)
+                self._marker_revisions[group] = self._marker_revisions.get(group, 0) + 1
+                self._table_revision += 1
 
     @staticmethod
     def _matches_identity(profile: ScheduleProfile, identity: dict[str, Any]) -> bool:
-        """Allow automatic table recognition only with a declared complete layout."""
+        """Treat only firmware None as wildcard; keep all other identity facts exact."""
         expected = profile.identity.model_dump()
         if identity["table"] is None and profile.table_parameters:
             expected["table"] = None
-        return expected == identity
+        for identity_field in (
+            "bus",
+            "destination",
+            "controller",
+            "family",
+            "variant",
+            "table",
+        ):
+            if expected[identity_field] != identity[identity_field]:
+                return False
+        firmware = expected["firmware_version"]
+        return firmware is None or firmware == identity["firmware_version"]
+
+    @staticmethod
+    def _merge_latest_permissions(
+        profile: ScheduleProfile,
+        mapping: ScheduleMapping,
+        structure: dict[str, Any] | None,
+        tables: _TableProbeCache,
+    ) -> dict[str, Any] | None:
+        """Keep the newest overlapping JC permission flags for write preflight."""
+        signature = _profile_table_signature(profile, mapping)
+        if structure is None and signature is not None:
+            return None
+        result = {
+            param: raw.copy() if isinstance(raw, dict) else raw
+            for param, raw in (structure or {}).items()
+        }
+        if signature is None:
+            destination = profile.identity.destination
+            params = tuple(getattr(mapping, day) for day in WEEKDAYS)
+        else:
+            _, destination = signature
+            params = tuple(param for param, _ in signature[0])
+        for param in params:
+            row_key = (param, destination)
+            latest = tables.permissions.get(row_key)
+            if (
+                not isinstance(latest, dict)
+                or read_write_permission(latest) is not False
+            ):
+                continue
+            current = result.get(param)
+            merged = current.copy() if isinstance(current, dict) else {}
+            merged.update(latest)
+            result[param] = merged
+        return result or structure
+
+    async def _table_response(
+        self,
+        requested_ids: tuple[str, ...],
+        destination: int,
+        tables: _TableProbeCache,
+    ) -> dict[str, Any]:
+        """Read one JC tuple once, then update shared overlap and permission rows."""
+        key = (requested_ids, destination)
+        if key not in tables.responses or tables.latest_key != key:
+            try:
+                response = await self._checked_request(
+                    base_path="/JC=" + ",".join(requested_ids)
+                )
+            except BSBLANMalformedResponseError:
+                self._table_statuses.clear()
+                self._signature_revisions.clear()
+                self._table_epoch += 1
+                self._marker_selections.clear()
+                self._marker_revisions.clear()
+                tables.invalidated_marker_selections.update(tables.marker_selections)
+                self._table_revision += 1
+                raise
+            tables.responses[key] = response
+            tables.latest_key = key
+            for param in requested_ids:
+                row_key = (param, destination)
+                raw = tables.responses[key].get(param)
+                layout_row = (
+                    raw if param in tables.responses[key] else _MISSING_TABLE_ROW
+                )
+                tables.rows[row_key] = layout_row
+                self._latest_table_rows[row_key] = layout_row
+                previous = tables.permissions.get(row_key)
+                if param not in tables.responses[key]:
+                    permission_row = (
+                        previous
+                        if isinstance(previous, dict)
+                        and read_write_permission(previous) is False
+                        else None
+                    )
+                elif (
+                    isinstance(previous, dict)
+                    and isinstance(raw, dict)
+                    and read_write_permission(previous) is False
+                ):
+                    permission_row = raw.copy()
+                    permission_row.update(
+                        {
+                            field: previous[field]
+                            for field in ("readonly", "readwrite")
+                            if field in previous
+                        }
+                    )
+                else:
+                    permission_row = raw if isinstance(raw, dict) else None
+                tables.permissions[row_key] = permission_row
+            self._revalidate_cached_markers(tables)
+        response = tables.responses[key]
+        for (prior_expected, prior_destination), (
+            previous_status,
+            prior_strictness,
+        ) in tuple(self._table_statuses.items()):
+            if prior_destination != destination:
+                continue
+            current_status = _prior_table_status(
+                response,
+                prior_expected,
+                prior_destination,
+                requested_ids,
+                previous_status,
+            )
+            if current_status is not None:
+                self._record_table_status(
+                    prior_expected,
+                    prior_destination,
+                    current_status,
+                    strict_incomplete_selection=prior_strictness,
+                )
+        return response
 
     async def _verify_table(
         self,
         profile: ScheduleProfile,
         mapping: ScheduleMapping,
-        tables: dict[TableKey, _TableProbe],
+        tables: _TableProbeCache,
+        *,
+        strict_incomplete_selection: bool,
     ) -> _TableProbe:
         """Check only this group's declared layout; reuse probes within one call."""
-        if not profile.table_parameters:
+        signature = _profile_table_signature(profile, mapping)
+        if signature is None:
             return _TableProbe("match")
-        names = dict(profile.table_parameters)
-        expected = tuple(
-            (getattr(mapping, day), names[getattr(mapping, day)]) for day in WEEKDAYS
+        expected, destination = signature
+        requested = tuple(param for param, _ in expected)
+        response = await self._table_response(requested, destination, tables)
+        status = table_status(response, expected, destination)
+        self._record_table_status(
+            expected,
+            destination,
+            status,
+            strict_incomplete_selection=strict_incomplete_selection,
         )
-        key = (expected, profile.identity.destination)
-        if key not in tables:
-            response = await self._checked_request(
-                base_path="/JC=" + ",".join(param for param, _ in expected)
-            )
-            # Keep immutable observations for invalidation, not a probe cache.
-            observed = {
-                param: {
-                    field: raw.get(field)
-                    for field in ("name", "dataType", "destination", "error")
+        return _TableProbe(status, response)
+
+    def _record_table_status(
+        self,
+        expected: tuple[tuple[str, str], ...],
+        destination: int,
+        status: TableStatus,
+        *,
+        strict_incomplete_selection: bool,
+    ) -> None:
+        """Retain strict retry provenance for each signature of a JC response."""
+        signature = (expected, destination)
+        previous = self._table_statuses.get(signature)
+        strictness = strict_incomplete_selection
+        if previous is not None:
+            previous_status, previous_strictness = previous
+            strictness = previous_strictness or strictness
+            if previous_status != status:
+                match_changed = (previous_status == "match") != (status == "match")
+                retry_priority_changed = strictness and "retry" in {
+                    previous_status,
+                    status,
                 }
-                if isinstance(raw, dict)
-                else raw
-                for param, _ in expected
-                for raw in [response.get(param)]
-            }
-            fact = json.dumps(observed, sort_keys=True)
-            if key in self._table_facts and self._table_facts[key] != fact:
-                self._table_revision += 1
-            self._table_facts[key] = fact
-            tables[key] = _TableProbe(
-                table_status(response, expected, profile.identity.destination), response
-            )
-        return tables[key]
+                if match_changed or retry_priority_changed:
+                    self._table_revision += 1
+                    self._signature_revisions[signature] = (
+                        self._signature_revisions.get(signature, 0) + 1
+                    )
+        self._table_statuses[signature] = (status, strictness)
 
     def _matching_candidates(
         self, kind: ScheduleKind, circuit: int | None, identity: dict[str, Any]
@@ -292,50 +857,251 @@ class ScheduleProfileResolver:
                 candidates.append((profile, mapping))
         return candidates, "mapping_unknown" if matches else "profile_unknown"
 
+    @staticmethod
+    def _availability(
+        common: dict[str, Any],
+        status: Literal["enabled", "unknown", "incompatible", "retry"],
+        reason: str,
+    ) -> _ScheduleResolution:
+        """Build one non-enabled schedule outcome without a mapping payload."""
+        return _ScheduleResolution(
+            ScheduleAvailability(**common, status=status, reason=reason)
+        )
+
+    async def _marker_preferred_probe(
+        self,
+        common: dict[str, Any],
+        candidates: list[tuple[ScheduleProfile, ScheduleMapping]],
+        tables: _TableProbeCache,
+    ) -> (
+        tuple[
+            ScheduleProfile,
+            ScheduleMapping,
+            _TableProbe,
+            tuple[_MarkerCandidateState, ...],
+        ]
+        | _ScheduleResolution
+    ):
+        """Select one wildcard candidate from Tuesday marker rows."""
+        marker_candidates: list[
+            tuple[ScheduleProfile, ScheduleMapping, _TableSignatureKey, str, str]
+        ] = []
+        for profile, mapping in candidates:
+            signature = cast(
+                "_TableSignatureKey", _profile_table_signature(profile, mapping)
+            )
+            expected, _ = signature
+            marker = mapping.tuesday
+            marker_candidates.append(
+                (profile, mapping, signature, marker, dict(expected)[marker])
+            )
+        destination = marker_candidates[0][2][1]
+        marker_ids = _ordered_unique_parameters(
+            tuple(marker for _, _, _, marker, _ in marker_candidates)
+        )
+        marker_response = await self._table_response(marker_ids, destination, tables)
+        decimal_matches: list[tuple[ScheduleProfile, ScheduleMapping]] = []
+        integer_matches: list[tuple[ScheduleProfile, ScheduleMapping]] = []
+        marker_incomplete = False
+        marker_states = []
+        for profile, mapping, signature, marker, name in marker_candidates:
+            status = table_status(marker_response, ((marker, name),), signature[1])
+            marker_states.append(
+                _MarkerCandidateState(profile.id, signature, marker, name)
+            )
+            if status == "match":
+                bucket = (
+                    decimal_matches
+                    if _is_decimal_parameter_id(marker)
+                    else integer_matches
+                )
+                bucket.append((profile, mapping))
+            elif status == "retry":
+                marker_incomplete = True
+        selected = decimal_matches or integer_matches
+        if not selected:
+            return self._availability(
+                common,
+                "retry" if marker_incomplete else "incompatible",
+                "table_incomplete" if marker_incomplete else "table_incompatible",
+            )
+        if len(selected) > 1:
+            return self._availability(common, "unknown", "profile_ambiguous")
+        profile, mapping = selected[0]
+        selection_signature = cast(
+            "_TableSignatureKey", _profile_table_signature(profile, mapping)
+        )
+        group = (cast("ScheduleKind", common["kind"]), common["circuit"])
+        tables.marker_selections[group] = _MarkerSelection(
+            profile.id, selection_signature, tuple(marker_states)
+        )
+        probe = await self._verify_table(
+            profile,
+            mapping,
+            tables,
+            strict_incomplete_selection=False,
+        )
+        return profile, mapping, probe, tuple(marker_states)
+
+    async def _candidate_probes(
+        self,
+        common: dict[str, Any],
+        candidates: list[tuple[ScheduleProfile, ScheduleMapping]],
+        tables: _TableProbeCache,
+    ) -> (
+        tuple[
+            list[tuple[ScheduleProfile, ScheduleMapping, _TableProbe]],
+            bool,
+            tuple[_MarkerCandidateState, ...],
+        ]
+        | _ScheduleResolution
+    ):
+        """Probe either marker-selected wildcard candidates or all candidates."""
+        strict_incomplete_selection = any(
+            profile.identity.firmware_version is not None for profile, _ in candidates
+        )
+        if len(candidates) > 1 and not strict_incomplete_selection:
+            marker_probe = await self._marker_preferred_probe(
+                common, candidates, tables
+            )
+            if isinstance(marker_probe, _ScheduleResolution):
+                return marker_probe
+            profile, mapping, probe, marker_states = marker_probe
+            return (
+                [(profile, mapping, probe)],
+                strict_incomplete_selection,
+                marker_states,
+            )
+
+        probes = []
+        for profile, mapping in candidates:
+            result = await self._verify_table(
+                profile,
+                mapping,
+                tables,
+                strict_incomplete_selection=strict_incomplete_selection,
+            )
+            probes.append((profile, mapping, result))
+        return probes, strict_incomplete_selection, ()
+
+    def _selected_probe(
+        self,
+        common: dict[str, Any],
+        probes: list[tuple[ScheduleProfile, ScheduleMapping, _TableProbe]],
+        tables: _TableProbeCache,
+        *,
+        strict_incomplete_selection: bool,
+    ) -> (
+        tuple[
+            ScheduleProfile,
+            ScheduleMapping,
+            dict[str, Any] | None,
+            _TableSignatureKey | None,
+            tuple[_ProfileCandidateState, ...],
+        ]
+        | _ScheduleResolution
+    ):
+        """Resolve one unique verified candidate from probed table responses."""
+        verified = []
+        candidate_states = []
+        incomplete = False
+        for profile, mapping, result in probes:
+            signature = _profile_table_signature(profile, mapping)
+            status = result.status
+            if signature is not None and signature in self._table_statuses:
+                status = self._table_statuses[signature][0]
+            candidate_states.append(
+                _ProfileCandidateState(
+                    profile.id,
+                    signature,
+                    profile.identity.firmware_version is None,
+                    status,
+                )
+            )
+            if status == "match":
+                response = result.response
+                if signature is not None:
+                    request_key = (
+                        tuple(param for param, _ in signature[0]),
+                        signature[1],
+                    )
+                    response = tables.responses.get(request_key, response)
+                verified.append((profile, mapping, response, signature))
+            incomplete |= status == "retry"
+        failure = _selection_failure(
+            len(verified),
+            incomplete=incomplete,
+            firmware_independent_candidates=not strict_incomplete_selection,
+        )
+        if failure is not None:
+            status, reason = failure
+            return self._availability(common, status, reason)
+        profile, mapping, table_response, signature = verified[0]
+        return profile, mapping, table_response, signature, tuple(candidate_states)
+
     async def _resolve(
         self,
         kind: ScheduleKind,
         circuit: int | None,
         identity: dict[str, Any] | None,
         reason: str,
-        tables: dict[TableKey, _TableProbe],
+        tables: _TableProbeCache,
     ) -> _ScheduleResolution:
         """Require a unique matching group before requesting its candidate IDs."""
         common: dict[str, Any] = {"kind": kind, "circuit": circuit}
         if identity is None:
-            return _ScheduleResolution(
-                ScheduleAvailability(
-                    **common,
-                    status="retry" if reason == "identity_incomplete" else "unknown",
-                    reason=reason,
-                )
+            return self._availability(
+                common,
+                "retry" if reason == "identity_incomplete" else "unknown",
+                reason,
             )
+
         candidates, missing_reason = self._matching_candidates(kind, circuit, identity)
         if not candidates:
-            return _ScheduleResolution(
-                ScheduleAvailability(
-                    **common,
-                    status="unknown",
-                    reason=missing_reason,
-                )
-            )
-        verified = []
-        incomplete = False
-        for profile, mapping in candidates:
-            result = await self._verify_table(profile, mapping, tables)
-            if result.status == "match":
-                verified.append((profile, mapping, result.response))
-            incomplete |= result.status == "retry"
-        failure = _selection_failure(len(verified), incomplete=incomplete)
-        if failure is not None:
-            status, reason = failure
-            return _ScheduleResolution(
-                ScheduleAvailability(**common, status=status, reason=reason)
-            )
-        profile, mapping, structure = verified[0]
+            return self._availability(common, "unknown", missing_reason)
+
+        candidate_probes = await self._candidate_probes(common, candidates, tables)
+        if isinstance(candidate_probes, _ScheduleResolution):
+            return candidate_probes
+        probes, strict_incomplete_selection, marker_candidates = candidate_probes
+
+        selected = self._selected_probe(
+            common,
+            probes,
+            tables,
+            strict_incomplete_selection=strict_incomplete_selection,
+        )
+        if isinstance(selected, _ScheduleResolution):
+            return selected
+        profile, mapping, table_response, signature, candidate_states = selected
+
+        structure = self._merge_latest_permissions(
+            profile,
+            mapping,
+            table_response,
+            tables,
+        )
         response = await self._checked_request(
             {"Parameter": ",".join(getattr(mapping, name) for name in WEEKDAYS)}
         )
+        signature = _profile_table_signature(profile, mapping)
+        if signature is not None:
+            current_table_status = self._table_statuses.get(signature)
+            if current_table_status is not None and current_table_status[0] != "match":
+                table_status_result = current_table_status[0]
+                return _ScheduleResolution(
+                    ScheduleAvailability(
+                        **common,
+                        status=table_status_result,
+                        reason="table_incomplete"
+                        if table_status_result == "retry"
+                        else "table_incompatible",
+                        source="profile",
+                        profile_id=profile.id,
+                    ),
+                    table_signature=signature,
+                )
+
         status = self.compatibility(mapping, response)
         availability = ScheduleAvailability(
             **common,
@@ -349,7 +1115,19 @@ class ScheduleProfileResolver:
             profile_id=profile.id,
         )
         return _ScheduleResolution(
-            availability, mapping if availability.enabled else None, response, structure
+            availability,
+            mapping if availability.enabled else None,
+            response,
+            structure,
+            signature,
+            candidate_states,
+            marker_candidates,
+            self._proof_revision(
+                signature,
+                candidate_states,
+                marker_candidates,
+                (kind, circuit),
+            ),
         )
 
     @staticmethod

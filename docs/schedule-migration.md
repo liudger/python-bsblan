@@ -31,12 +31,17 @@ from interpreting response names or values. `discover_schedules()` separately
 reports mapping source, profile ID and repair/retry advice; snapshots retain the
 same shared shape. See [evidence-backed profiles](schedule-profiles.md).
 
-The built-in registry includes a narrowly scoped RVS21 integer profile and an
-issue-evidenced decimal profile for HC1/DHW on one exact build. Both use read-only
-active-layout validation; HC2 uses integer IDs in both profiles. Supported
+The built-in registry includes integer and decimal RVS21 profiles selected by the
+active table layout, not the adapter firmware version. Integer IDs cover HC1, HC2
+and DHW; decimal IDs cover HC1 and DHW, with HC2 remaining integer. When multiple
+wildcard candidates match one group, discovery first probes Tuesday marker rows in
+one `/JC` request (decimal IDs before integer IDs), then verifies the selected
+profile's complete seven-day `/JC` signature and `/JQ` compatibility without
+falling back to another candidate on full-signature failure. Supported
 installations need no manual weekday mapping or table assertion. Other verified
 deployments can supply `schedule_profiles` with declared `table_parameters`, or
-assert a verified `schedule_table`; overrides below still take precedence per group.
+assert a verified `schedule_table`; overrides below still take precedence per
+group.
 
 ## Configure once, use the same mapping for reads and writes
 
@@ -85,10 +90,11 @@ fresh values with validated mappings; automatic writes retain fresh identity and
 compatibility preflight. HA controls deferred discovery timing and polling
 coordination. See [cache and timing guidance](schedule-profiles.md).
 
-The decimal profile automatically supports DHW IDs
-`561,561.1,561.2,561.3,561.4,561.5,561.6` only for the exact BSB-LAN build and
-controller scope documented in [schedule profiles](schedule-profiles.md). Fresh
-active-layout and value checks are still required. The explicit
+The decimal profile supports DHW IDs
+`561,561.1,561.2,561.3,561.4,561.5,561.6` for the controller/bus/destination
+scope documented in [schedule profiles](schedule-profiles.md), independent of the
+adapter firmware version. Marker-first candidate selection plus complete active-
+layout and value checks are still required. The explicit
 `probe_schedule_candidate("rvs21_211_127_dhw_decimal")` remains a read-only
 diagnostic for other candidate installations; compatibility alone never enables
 a group or populates the automatic cache. Its candidate ID replaces the former

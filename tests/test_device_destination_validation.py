@@ -23,6 +23,7 @@ from tests.test_standard_schedule_profiles import (
     HC,
     controller,
     device,
+    marker_probe,
     structure,
     values,
 )
@@ -86,13 +87,15 @@ async def test_invalid_refresh_cannot_preserve_a_cached_automatic_mapping(
         side_effect=[
             device(),
             controller(),
-            structure(),
-            values(),
+            marker_probe("heating", 1, decimal=False)[1],
+            structure(HC),
+            values(HC),
             device(busdest=destination),
             device(),
             controller(),
-            structure(),
-            values(),
+            marker_probe("heating", 1, decimal=False)[1],
+            structure(HC),
+            values(HC),
         ]
     )
     await client.heating_schedule()
@@ -103,7 +106,7 @@ async def test_invalid_refresh_cannot_preserve_a_cached_automatic_mapping(
     assert client.device_info is valid_metadata
     assert type(valid_metadata.busdest) is int
     assert (await client.heating_schedule()).complete
-    assert client._request.await_count == 9
+    assert client._request.await_count == 11
 
 
 @pytest.mark.parametrize("present", [False, True])

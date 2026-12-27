@@ -82,6 +82,7 @@ class BSBLANTransport:
         self._config = config
         self._session_getter = session_getter
         self._firmware_getter = firmware_getter
+        self._request_lock = asyncio.Lock()
         self._attempt_guard: ContextVar[Callable[[], None] | None] = ContextVar(
             "bsblan_attempt_guard", default=None
         )
@@ -131,29 +132,30 @@ class BSBLANTransport:
                 decoded, parsed as JSON, or is not an object for /JQ.
 
         """
-        guard = self._attempt_guard.get()
-        if guard is not None:
-            guard()
         session = self._session_getter()
         if session is None:
             raise BSBLANError(ErrorMsg.SESSION_NOT_INITIALIZED)
-        url = self._build_url(base_path)
-        auth = self._get_auth()
-        headers = self._get_headers()
 
         try:
-            async with asyncio.timeout(self._config.request_timeout):
-                async with session.request(
-                    method,
-                    url,
-                    auth=auth,
-                    params=params,
-                    json=data,
-                    headers=headers,
-                ) as response:
-                    response.raise_for_status()
-                    response_data = await self._read_json(response)
-                    return self._process_response(response_data, base_path)
+            async with self._request_lock:
+                guard = self._attempt_guard.get()
+                if guard is not None:
+                    guard()
+                url = self._build_url(base_path)
+                auth = self._get_auth()
+                headers = self._get_headers()
+                async with asyncio.timeout(self._config.request_timeout):
+                    async with session.request(
+                        method,
+                        url,
+                        auth=auth,
+                        params=params,
+                        json=data,
+                        headers=headers,
+                    ) as response:
+                        response.raise_for_status()
+                        response_data = await self._read_json(response)
+                        return self._process_response(response_data, base_path)
         except aiohttp.ClientResponseError as e:
             if e.status in HTTP_AUTH_STATUSES:
                 raise BSBLANAuthError from e

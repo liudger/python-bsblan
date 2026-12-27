@@ -26,14 +26,16 @@ overrides and take precedence **per group**, without automatic probes.
 
 ## Verified RVS21 profile
 
-Profile ID: `rvs21-211-127-integer-20251124`.
+Profile ID: `rvs21-211-127-integer-20251124` (date identifies the evidence build,
+not a firmware-version selection rule).
 
 - Controller: `RVS21.831F/127`, family **211**, variant **127**.
-- Adapter build: **`5.0.82-20251124154226`**, BSB, destination **0**.
+- Bus/destination: **BSB**, destination **0**.
+- Provenance build observed during evidence collection: **`5.0.82-20251124154226`**.
 - HC1: Monday–Sunday **501–507**.
 - HC2: Monday–Sunday **521–527**.
 - DHW: Monday–Sunday **561–567**.
-- Other builds/buses/variants are not certified by this entry.
+- Other buses/destinations/controllers/variants or non-matching table layouts are not certified by this entry.
 
 The installation owner confirmed the firmware project's provenance. Its current,
 backup and newer custom definition files agree on the documented HC1 and DHW
@@ -57,10 +59,11 @@ does not broadly certify firmware 5.x or all RVS21 installations.
 
 ## Decimal RVS21 profile
 
-Profile ID: `rvs21-211-127-decimal-20260316`.
+Profile ID: `rvs21-211-127-decimal`.
 
 - Controller: `RVS21.831F/127`, family **211**, variant **127**.
-- Adapter build: **`5.1.1-20260316232429`**, BSB, destination **0**.
+- Bus/destination: **BSB**, destination **0**.
+- Provenance build observed during evidence collection: **`5.1.1-20260316232429`**.
 - HC1: Monday–Sunday **501**, **501.1–501.6**.
 - HC2: Monday–Sunday **521–527** (integer IDs).
 - DHW: Monday–Sunday **561**, **561.1–561.6**.
@@ -70,6 +73,8 @@ The reporter's response at
 [#1668](https://github.com/liudger/python-bsblan/issues/1668#issuecomment-7044555252)
 provides the adapter version, destination, controller/family/variant identity,
 HC1 decimal definitions, French weekday labels, and HC1 `/JC`/`/JQ` observations.
+Wildcard candidate selection now starts with Tuesday markers: HC1 probes
+`501.1,502`, DHW probes `561.1,562`, and HC2 probes integer-only `522`.
 The repository owner separately confirmed BSB as the bus type. The issue body
 provides decimal DHW source rows, but no DHW `/JC` or `/JQ` response. HC2 integer
 IDs are an owner-requested extension; the reporter supplied no HC2 rows or live
@@ -79,11 +84,14 @@ checks and compatible `/JQ` values before enabling any group.
 
 ## Installation identity
 
-An automatic profile matches all these facts exactly:
+An automatic profile matches bus/destination/controller/family/variant/table exactly.
+`firmware_version` matches exactly only when a profile declares a string value; when
+`firmware_version` is `None`, it is an explicit wildcard gated by a complete
+`table_parameters` signature.
 
 | Identity field     | Source                                                             |
 | ------------------ | ------------------------------------------------------------------ |
-| `firmware_version` | Fresh `/JI` adapter version                                        |
+| `firmware_version` | Fresh `/JI` adapter version (exact when declared, wildcard when `None`) |
 | `bus`              | Fresh `/JI`, explicitly `BSB` or `LPB`                             |
 | `destination`      | Fresh `/JI` `busdest`                                              |
 | `controller`       | Raw parameter `6224`, error-free STRING (7)                        |
@@ -101,11 +109,13 @@ not destination zero, and cannot activate a profile.
 **The API does not expose a cryptographic identity/checksum of the full active
 table.** Firmware alone is not a substitute. Profiles may declare immutable
 `table_parameters`: (parameter ID, expected name) pairs covering every mapped ID
-exactly once. For a matching controller/build, the resolver reads the selected
-group's seven `/JC` structures and requires the predefined names, exact integer
-TIMEPROG type 9 and exact integer destination. The source establishes roles;
-returned labels are compared with that known layout, never sorted/interpreted to
-invent a mapping.
+exactly once. For matching wildcard candidates, the resolver first probes each
+candidate's Tuesday marker row in one `/JC` request (unique decimal IDs before
+integer IDs), validates name/type/destination, and chooses one candidate. It
+then verifies the selected profile's complete seven-day `/JC` signature and
+requires exact integer TIMEPROG type 9, exact integer destination, and
+compatible `/JQ` values before enabling reads/writes. If the selected full
+signature fails, discovery does not fall back to another candidate.
 
 Profiles without a declared layout still require an independently verified
 `BSBLANConfig.schedule_table` assertion; otherwise they return `table_unknown`
@@ -119,9 +129,19 @@ same names/types/IDs cannot be distinguished by this API. Reconfirm after such
 changes; recreate the client when changing configured profiles/table assertions.
 
 Missing identity responses and temporary device errors request retries. Unknown
-or unsupported identity facts cannot match. Multiple matching profiles supplying
-the same group are ambiguous and fail closed, even if their mappings agree.
-Profiles sharing an identity may certify disjoint groups without ambiguity.
+or unsupported identity facts cannot match. When multiple matching candidates for a
+group are firmware-independent (`firmware_version=None`), selection first compares
+their Tuesday markers: a matching decimal marker has priority, with integer markers
+as fallback only when no decimal marker matches. Multiple matches in the highest-
+priority marker tier are ambiguous before full-layout probes. A unique marker choice
+still requires its complete seven-day active-table signature and compatible `/JQ`
+values; newly observed rows that change that marker choice invalidate the mapping.
+Outside this marker-first wildcard path, one complete active-layout match may win
+over incomplete alternates. If any matching candidate requires an exact firmware
+version, an incomplete probe takes retry priority—even if another candidate matches
+or multiple candidates match. With no matches and only conclusive probes, the group
+is incompatible. Profiles sharing an identity may certify disjoint groups without
+ambiguity.
 
 ## Discover and use schedules
 
@@ -141,9 +161,11 @@ async with BSBLAN(config) as client:
 
 `discover_schedules()` returns HC1, HC2 and DHW availability in that order. It
 reuses previously validated automatic groups. For uncached groups, it reads
-identity once, verifies any declared `/JC` layout, and probes the matching group's
-seven exact IDs with `/JQ`. It
-never writes, scans possible IDs, resets a program, or reads unrelated parameters.
+identity once. When multiple wildcard candidates match one group, it performs
+one marker `/JC` probe for Tuesday IDs (decimal before integer), then validates
+only the selected profile's full seven-day `/JC` layout and `/JQ` values. It
+never writes, scans possible IDs, resets a program, or reads unrelated
+parameters.
 Groups absent from a matching profile remain disabled.
 Manual groups are reported enabled without fetching or probing their mappings.
 Known PPS metadata disables all schedule groups, including manual overrides.
@@ -209,15 +231,22 @@ Do not wait for this delay inside integration setup or the initial coordinator
 refresh. On initial HA boot, account for startup completion; on integration reload
 when HA is already running, schedule after that entry's initial reads. Cancel any
 pending callback/task on entry unload. Retry temporary failures later without a
-wrong-mapping repair. A 15-second delay alone is not proof of an idle bus; all
-requests from this HA client need to participate in the consumer's queue, and
-other clients may still produce traffic.
+wrong-mapping repair. A 15-second delay alone is not proof of an idle bus. Each
+`BSBLAN` client serializes its HTTP requests and schedule operations, but other
+clients or integrations can still produce traffic on the same physical bus.
 
-A full uncached discovery can read three controller identity parameters plus up
-to 21 weekday parameters. Batching into a few HTTP requests does not eliminate the
-underlying bus load. Once discovery succeeds, normal reads no longer repeat the
-identity work. Call invalidation rather than eager discovery on reconnect if the
-consumer needs to defer that traffic again.
+For the built-in RVS21 registry, a full uncached discovery reads three
+controller identity parameters, then for a group with multiple wildcard profiles
+probes their Tuesday marker IDs together in one `/JC` request and verifies the
+selected profile's full seven-day layout in another `/JC` request. HC2 uses one
+integer marker ID. The selected profile's values are then checked with `/JQ`;
+across three groups this can read up to 21 weekday values. Only consecutive
+identical `/JC` ID-tuple requests are shared; a later intervening probe forces a
+fresh request. Custom profile registries can require more layout probes. Batching
+into a few HTTP requests does not eliminate the underlying bus load. Once
+discovery succeeds, normal reads no longer repeat the identity work. Call
+invalidation rather than eager discovery on reconnect if the consumer needs to
+defer that traffic again.
 
 ## Decimal DHW candidate and diagnostic probe
 
@@ -228,9 +257,9 @@ reporter provides BSB-LAN `5.1.1-20260316232429`, destination 0, controller
 `RVS21.831F/127`, French weekday labels, and active HC1 `/JC` and `/JQ` responses.
 The repository owner separately confirmed the BSB bus type.
 The issue body supplies the corresponding DHW source rows. The built-in profile
-uses decimal HC1 and DHW IDs, and integer HC2 IDs, only for this exact scope; fresh
+uses decimal HC1 and DHW IDs, and integer HC2 IDs, only for this exact controller/bus/destination scope and matching table layout; fresh
 `/JC` and `/JQ` checks still gate each group. No decimal HC2 mapping is included.
-Other builds/installations remain unsupported by this profile.
+Other installations or non-matching active layouts remain unsupported by this profile.
 
 ```python
 result = await client.probe_schedule_candidate("rvs21_211_127_dhw_decimal")
@@ -282,7 +311,12 @@ The `/JI` `buswritable` indicator is derived from default settings. On BSB/LPB,
 active-table parameters can still be writable when it is zero. Schedule writers
 therefore require explicit per-parameter read/write proof in that case, reusing
 fresh automatic-probe metadata or reading `/JC` for the exact populated IDs.
-Every populated day is checked before the first `/JS`. Fresh `/JC` layout and
+Automatic profiles with only a `schedule_table` assertion and no
+`table_parameters` have no declared layout to compare against that fallback
+response; if fresh `/JQ` values omit permission flags, the automatic write fails
+closed. Declare a complete seven-day signature or configure a caller-confirmed
+manual mapping to avoid this restriction. Every populated day is checked before
+the first `/JS`. Fresh `/JC` layout and
 `/JQ` value permissions are combined: an explicit denial from either response
 wins, even when the other omits flags or permits writes and gateway defaults are
 enabled. Complete update validation, no-op rejection and interval encoding happen

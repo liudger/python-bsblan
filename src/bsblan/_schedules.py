@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._permissions import read_write_permission
 from ._schedule_profiles import ScheduleProfileResolver, _ScheduleResolution
+from ._schedule_tables import table_status
 from .constants import ErrorMsg
 from .exceptions import (
     BSBLANError,
@@ -160,6 +161,16 @@ def _encoded_update(update: ScheduleUpdate) -> list[tuple[Weekday, str]]:
 
 
 @dataclass(frozen=True)
+class _PermissionContext:
+    """Keep selected layout evidence with the permission preflight scope."""
+
+    kind: ScheduleKind
+    circuit: int | None
+    automatic: bool
+    expected_layout: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
 class _WriteProof:
     """Capture the scope and fresh permissions authorizing one sequential update."""
 
@@ -170,6 +181,7 @@ class _WriteProof:
     generation: int
     permissions: dict[str, bool | None]
     permission_key: tuple[object, bool]
+    resolution: _ScheduleResolution | None = None
 
 
 class ScheduleManager:
@@ -202,6 +214,7 @@ class ScheduleManager:
         self._profile_resolver = profile_resolver
         self._metadata_key = metadata_key
         self._profile_lock = asyncio.Lock()
+        self._schedule_operation_lock = asyncio.Lock()
         self._validated_profiles: dict[
             tuple[ScheduleKind, int | None], _ScheduleResolution
         ] = {}
@@ -221,22 +234,41 @@ class ScheduleManager:
             raise BSBLANScheduleProbeError(kind, circuit, "discovery_invalidated")
 
     def _profile_key(self) -> object:
-        """Bind cached trust to transport, adapter and observed controller scope."""
-        return self.profile_guard(), self._profile_resolver.identity_key
+        """Bind cached trust to transport, adapter and controller identity epoch."""
+        return self.profile_guard(), self._profile_resolver.cache_identity_key
 
-    def _check_profile_cache(self) -> None:
-        """Invalidate all positive entries after an observed metadata change."""
-        if self._validated_profiles and self._profile_key() != self._profile_metadata:
+    def _check_profile_cache(self) -> set[tuple[ScheduleKind, int | None]]:
+        """Drop only groups whose own signature proofs are stale."""
+        if not self._validated_profiles:
+            return set()
+        if self._profile_key() != self._profile_metadata:
+            stale = set(self._validated_profiles)
             self.invalidate_profiles()
+            return stale
+        stale = {
+            group
+            for group, resolution in self._validated_profiles.items()
+            if not self._profile_resolver.proof_is_current(resolution)
+        }
+        for group in stale:
+            self._validated_profiles.pop(group, None)
+        return stale
 
     def _remember_profiles(self, resolutions: tuple[_ScheduleResolution, ...]) -> None:
-        """Cache successful immutable mappings, never probe values or failures."""
+        """Cache mappings and their proof dependencies, never values or permissions."""
         self._profile_metadata = self._profile_key()
         for resolution in resolutions:
             availability = resolution.availability
             if availability.enabled:
                 self._validated_profiles[(availability.kind, availability.circuit)] = (
-                    _ScheduleResolution(availability, resolution.mapping)
+                    _ScheduleResolution(
+                        availability,
+                        resolution.mapping,
+                        table_signature=resolution.table_signature,
+                        candidates=resolution.candidates,
+                        marker_candidates=resolution.marker_candidates,
+                        proof_revision=resolution.proof_revision,
+                    )
                 )
 
     def profile_guard(self) -> object:
@@ -268,6 +300,13 @@ class ScheduleManager:
     async def discover(
         self, *, refresh: bool = False
     ) -> tuple[ScheduleAvailability, ...]:
+        """Serialize schedule discovery across all operations on this client."""
+        async with self._schedule_operation_lock:
+            return await self._discover_locked(refresh=refresh)
+
+    async def _discover_locked(
+        self, *, refresh: bool
+    ) -> tuple[ScheduleAvailability, ...]:
         """Reuse validated groups or explicitly refresh read-only discovery."""
         async with self._profile_lock:
             self.profile_guard()
@@ -293,7 +332,7 @@ class ScheduleManager:
             generation = self._profile_generation
             fresh = await self._profile_resolver.resolve_many(missing)
             self.profile_guard()
-            self._check_profile_cache()
+            stale_after_probe = self._check_profile_cache()
             self._check_profile_generation(generation, "discovery", None)
             if self._uses_pps_bus():
                 return tuple(
@@ -304,6 +343,15 @@ class ScheduleManager:
                         reason="pps_unsupported",
                     )
                     for kind, circuit in groups
+                )
+            for kind, circuit in stale_after_probe - set(missing):
+                automatic[(kind, circuit)] = _ScheduleResolution(
+                    ScheduleAvailability(
+                        kind=kind,
+                        circuit=circuit,
+                        status="retry",
+                        reason="discovery_invalidated",
+                    )
                 )
             self._remember_profiles(fresh)
             automatic.update(zip(missing, fresh, strict=True))
@@ -322,6 +370,13 @@ class ScheduleManager:
 
     async def probe_candidate(self, candidate_id: str) -> ScheduleCandidateProbe:
         """Serialize an explicit diagnostic without promoting its mapping to cache."""
+        async with self._schedule_operation_lock:
+            return await self._probe_candidate_locked(candidate_id)
+
+    async def _probe_candidate_locked(
+        self, candidate_id: str
+    ) -> ScheduleCandidateProbe:
+        """Run the candidate diagnostic while owning the schedule-operation lock."""
         async with self._profile_lock:
             self._mapping("hot_water", None)
             generation = self._profile_generation
@@ -379,7 +434,14 @@ class ScheduleManager:
     async def read(
         self, kind: Literal["hot_water", "heating"], circuit: int | None = None
     ) -> ScheduleSnapshot:
-        """Fetch fresh day values using an override or validated profile mapping."""
+        """Fetch fresh schedule values serially with other schedule operations."""
+        async with self._schedule_operation_lock:
+            return await self._read_locked(kind, circuit)
+
+    async def _read_locked(
+        self, kind: Literal["hot_water", "heating"], circuit: int | None
+    ) -> ScheduleSnapshot:
+        """Read schedule data while owning the schedule-operation lock."""
         resolution = await self._resolve(kind, circuit)
         mapping = cast("ScheduleMapping", resolution.mapping)
         days = {name: getattr(mapping, name) for name in WEEKDAYS}
@@ -460,10 +522,42 @@ class ScheduleManager:
             )
             raise BSBLANUnsupportedFeatureError(msg)
 
-    async def _read_permission_structure(
+    @staticmethod
+    def _validate_permission_layout(
+        params: tuple[str, ...],
+        structure: dict[str, Any],
+        context: _PermissionContext,
+    ) -> None:
+        """Require every fallback permission row to match the selected layout."""
+        if context.expected_layout is None:
+            raise BSBLANScheduleProbeError(
+                context.kind, context.circuit, "table_incomplete"
+            )
+        statuses = []
+        for param in params:
+            expected = context.expected_layout.get(param)
+            if not isinstance(expected, dict):
+                statuses.append("retry")
+                continue
+            name = expected.get("name")
+            destination = expected.get("destination")
+            if not isinstance(name, str) or type(destination) is not int:
+                statuses.append("retry")
+                continue
+            statuses.append(table_status(structure, ((param, name),), destination))
+        if "retry" in statuses:
+            raise BSBLANScheduleProbeError(
+                context.kind, context.circuit, "table_incomplete"
+            )
+        if "incompatible" in statuses:
+            raise BSBLANScheduleProbeError(
+                context.kind, context.circuit, "table_incompatible"
+            )
+
+    async def _fetch_permission_structure(
         self, params: tuple[str, ...], key: tuple[object, bool]
-    ) -> dict[str, bool | None]:
-        """Fetch only the missing structures and keep permission proof target-bound."""
+    ) -> dict[str, Any]:
+        """Fetch a fresh permission table and keep it bound to current metadata."""
         structure = await self._request(base_path=f"/JC={','.join(params)}")
         if not isinstance(structure, dict):
             msg = "Invalid schedule permission structure response"
@@ -471,13 +565,33 @@ class ScheduleManager:
         if self._permission_key() != key:
             msg = "Schedule permission metadata changed during preflight"
             raise BSBLANUnsupportedFeatureError(msg)
+        return structure
+
+    async def _read_permission_structure(
+        self,
+        params: tuple[str, ...],
+        key: tuple[object, bool],
+        context: _PermissionContext,
+    ) -> dict[str, bool | None]:
+        """Fetch missing permissions and revalidate automatic layout evidence."""
+        if not params:
+            return {}
+        try:
+            structure = await self._fetch_permission_structure(params, key)
+            if context.automatic:
+                self._validate_permission_layout(params, structure, context)
+        except (BSBLANScheduleProbeError, BSBLANMalformedResponseError):
+            if context.automatic:
+                self.invalidate_profiles()
+            raise
         return {param: _structure_permission(structure.get(param)) for param in params}
 
     async def _write_permissions(
         self,
         params: tuple[str, ...],
         response: dict[str, Any] | None,
-        structure: dict[str, Any] | None = None,
+        structure: dict[str, Any] | None,
+        context: _PermissionContext,
     ) -> tuple[dict[str, bool | None], tuple[object, bool]]:
         """Check every populated ID before writing, using /JC only when needed."""
         key = self._permission_key()
@@ -492,7 +606,9 @@ class ScheduleManager:
                 self._ensure_writable(params[0], key, permission=None)
             missing = tuple(param for param in params if permissions[param] is None)
             if missing:
-                permissions.update(await self._read_permission_structure(missing, key))
+                permissions.update(
+                    await self._read_permission_structure(missing, key, context)
+                )
         for param in params:
             self._ensure_writable(param, key, permission=permissions[param])
         return permissions, key
@@ -509,6 +625,14 @@ class ScheduleManager:
             raise BSBLANScheduleMappingError(
                 proof.kind, proof.circuit, "metadata_changed"
             )
+        if (
+            proof.automatic
+            and proof.resolution is not None
+            and not self._profile_resolver.proof_is_current(proof.resolution)
+        ):
+            raise BSBLANScheduleProbeError(
+                proof.kind, proof.circuit, "discovery_invalidated"
+            )
         self._ensure_writable(
             param, proof.permission_key, permission=proof.permissions[param]
         )
@@ -518,6 +642,16 @@ class ScheduleManager:
         kind: Literal["hot_water", "heating"],
         update: ScheduleUpdate,
         circuit: int | None = None,
+    ) -> None:
+        """Serialize the whole preflight and write sequence on the client."""
+        async with self._schedule_operation_lock:
+            await self._write_locked(kind, update, circuit)
+
+    async def _write_locked(
+        self,
+        kind: Literal["hot_water", "heating"],
+        update: ScheduleUpdate,
+        circuit: int | None,
     ) -> None:
         """Prevalidate every day, then stop at the first uncertain/rejected write."""
         encoded = _encoded_update(update)
@@ -531,9 +665,17 @@ class ScheduleManager:
             tuple(param for _, param, _ in commands),
             resolution.response,
             resolution.structure,
+            _PermissionContext(kind, circuit, automatic, resolution.structure),
         )
         proof = _WriteProof(
-            kind, circuit, automatic, metadata, generation, permissions, permission_key
+            kind,
+            circuit,
+            automatic,
+            metadata,
+            generation,
+            permissions,
+            permission_key,
+            resolution if automatic else None,
         )
         acknowledged: list[Weekday] = []
         for index, (name, param, value) in enumerate(commands):

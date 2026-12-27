@@ -254,23 +254,25 @@ probed by the library. There is no per-call mapping override.
 
 Use `await client.discover_schedules()` for independent HC1, HC2 and DHW
 availability, repair/manual-override reasons and retry advice. Successful mappings
-are reused for reads, but schedule values are always fresh. Automatic writes
-perform fresh identity/compatibility preflight. Use `refresh=True` for fresh
-discovery, or `client.invalidate_schedule_profiles()` to clear trust without I/O.
+are reused for reads, but schedule values are always fresh. When wildcard
+candidates overlap, discovery performs one Tuesday-marker `/JC` probe (decimal
+IDs before integer IDs), then verifies the selected profile's full seven-day
+`/JC` signature and `/JQ` compatibility. Automatic writes perform fresh
+identity/compatibility preflight. Use `refresh=True` for fresh discovery, or
+`client.invalidate_schedule_profiles()` to clear trust without I/O.
 Connection failures propagate for retries, not wrong-mapping repairs;
 incomplete device probes return
 `retry` availability or raise `BSBLANScheduleProbeError` from readers/setters.
 
-**Built-in RVS21 profiles support integer IDs for HC1, HC2 and DHW** on the exact
-`RVS21.831F/127` family 211/variant 127 BSB destination 0 installation running
-`5.0.82-20251124154226`. The issue-confirmed profile for the exact same controller
-identity on BSB-LAN `5.1.1-20260316232429` uses decimal IDs for HC1
-(`501`, `501.1`–`501.6`) and DHW (`561`, `561.1`–`561.6`); HC2 remains integer.
-Both profiles require fresh active-layout and value checks. Decimal HC2 and other
-firmware/builds are not included. Other installations remain disabled until a
-supported profile or explicit override is available. Additional deployments can
-supply evidence-backed `schedule_profiles` with declared `table_parameters`, or
-assert a verified `schedule_table`. Firmware alone is not sufficient. See
+**Built-in RVS21 profiles support integer IDs for HC1, HC2 and DHW** and decimal
+HC1/DHW IDs (with integer HC2) for the exact `RVS21.831F/127` family 211/variant
+127 BSB destination 0 controller scope. Firmware versions cited in evidence are
+provenance, not selectors for these table-backed profiles. Both profiles require
+fresh active-layout and value checks. Decimal HC2 and other layouts are not
+included. Other installations remain disabled until a supported profile or
+explicit override is available. Additional deployments can supply evidence-backed
+`schedule_profiles` with declared `table_parameters`, or assert a verified
+`schedule_table`. Firmware alone is not sufficient. See
 [evidence-backed profiles](schedule-profiles.md) for scope and HA consumer
 guidance. HA can defer discovery until at least 15 seconds after initial reads and
 coordinate it with polling; the library adds no startup timer. The explicit

@@ -5,6 +5,10 @@ Compares different approaches using pluggable benchmark suites:
 - scalability: Large parameter set tests
 - dual-circuit: Single vs parallel calls for dual heating circuit params
 - hot-water: Hot water parameter group loading tests
+- schedule-discovery: One low-volume, read-only automatic schedule discovery
+
+The client serializes HTTP request attempts. Parallel benchmark cases measure
+caller-side patterns, not simultaneous physical bus requests.
 
 Usage:
     # Set environment variables (optional - will use mDNS discovery if not set)
@@ -12,8 +16,11 @@ Usage:
     export BSBLAN_PORT=80
     export BSBLAN_PASSKEY=your_passkey  # if needed
 
-    # Run all suites
+    # Run all regular suites (schedule-discovery is intentionally opt-in)
     python examples/speed_test.py
+
+    # Include the low-volume schedule benchmark explicitly
+    python examples/speed_test.py --suite all schedule-discovery
 
     # Run specific suite(s)
     python examples/speed_test.py --suite dual-circuit
@@ -35,7 +42,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from bsblan import BSBLAN, BSBLANConfig
+from bsblan import BSBLAN, BSBLANConfig, ScheduleAvailability
 from discovery import get_bsblan_host, get_config_from_env
 
 if TYPE_CHECKING:
@@ -109,6 +116,7 @@ class BenchmarkResult:
     name: str
     times: list[float]
     param_count: int = 0
+    details: str | None = None
 
     @property
     def avg(self) -> float:
@@ -138,11 +146,12 @@ class BenchmarkResult:
     def __str__(self) -> str:
         """Format results as string."""
         extra = f" [{self.param_count} params]" if self.param_count else ""
+        details = f"\n  result={self.details}" if self.details else ""
         return (
             f"{self.name}{extra}:\n"
             f"  avg={self.avg:.3f}s, median={self.median:.3f}s, "
             f"min={self.min:.3f}s, max={self.max:.3f}s, "
-            f"stdev={self.stdev:.3f}s"
+            f"stdev={self.stdev:.3f}s{details}"
         )
 
 
@@ -154,6 +163,7 @@ class BenchmarkCase:
     short_name: str
     fn: Callable[[], Awaitable[object]]
     param_count: int = 0
+    result_summary: Callable[[object], str] | None = None
 
 
 @dataclass
@@ -170,6 +180,7 @@ class BenchmarkSuite:
         short_name: str,
         fn: Callable[[], Awaitable[object]],
         param_count: int = 0,
+        result_summary: Callable[[object], str] | None = None,
     ) -> None:
         """Add a benchmark case to this suite."""
         self.cases.append(
@@ -178,6 +189,7 @@ class BenchmarkSuite:
                 short_name=short_name,
                 fn=fn,
                 param_count=param_count,
+                result_summary=result_summary,
             )
         )
 
@@ -188,6 +200,7 @@ async def run_test(
     num_runs: int = DEFAULT_TEST_RUNS,
     warmup_runs: int = DEFAULT_WARMUP_RUNS,
     param_count: int = 0,
+    result_summary: Callable[[object], str] | None = None,
 ) -> BenchmarkResult:
     """Run a test function multiple times and collect timing stats.
 
@@ -208,14 +221,22 @@ async def run_test(
 
     # Timed runs
     times: list[float] = []
+    last_result: object | None = None
     for i in range(num_runs):
         start = time.perf_counter()
-        await test_fn()
+        last_result = await test_fn()
         elapsed = time.perf_counter() - start
         times.append(elapsed)
         print(f"  Run {i + 1}/{num_runs}: {elapsed:.3f}s")
 
-    return BenchmarkResult(name=name, times=times, param_count=param_count)
+    details = (
+        result_summary(last_result)
+        if result_summary is not None and last_result is not None
+        else None
+    )
+    return BenchmarkResult(
+        name=name, times=times, param_count=param_count, details=details
+    )
 
 
 async def run_suite(
@@ -248,6 +269,7 @@ async def run_suite(
             num_runs=num_runs,
             warmup_runs=warmup_runs,
             param_count=case.param_count,
+            result_summary=case.result_summary,
         )
         results.append(result)
 
@@ -505,6 +527,39 @@ def build_dual_circuit_suite(bsblan: BSBLAN) -> BenchmarkSuite:
     return suite
 
 
+def _summarize_schedule_availability(result: object) -> str:
+    """Report each group's outcome after a discovery timing run completes."""
+    if not isinstance(result, tuple) or not all(
+        isinstance(item, ScheduleAvailability) for item in result
+    ):
+        return "unexpected discovery result"
+    if not result:
+        return "no schedule groups returned"
+    return "; ".join(
+        f"{'HC' + str(item.circuit) if item.kind == 'heating' else 'DHW'}: "
+        f"{item.status} ({item.reason})"
+        for item in result
+    )
+
+
+def build_schedule_discovery_suite(bsblan: BSBLAN) -> BenchmarkSuite:
+    """Build a low-volume, read-only schedule profile discovery benchmark."""
+    suite = BenchmarkSuite(
+        name="Schedule Discovery",
+        description=(
+            "Sequential, read-only automatic schedule detection; no schedule values "
+            "are written"
+        ),
+    )
+    suite.add(
+        "Refresh schedule availability and profile markers",
+        "schedule discovery",
+        lambda: bsblan.discover_schedules(refresh=True),
+        result_summary=_summarize_schedule_availability,
+    )
+    return suite
+
+
 def build_hot_water_suite(bsblan: BSBLAN) -> BenchmarkSuite:
     """Build the hot water parameter benchmark suite."""
     suite = BenchmarkSuite(
@@ -564,7 +619,33 @@ SUITE_BUILDERS: dict[str, Callable[[BSBLAN], BenchmarkSuite]] = {
     "scalability": build_scalability_suite,
     "dual-circuit": build_dual_circuit_suite,
     "hot-water": build_hot_water_suite,
+    "schedule-discovery": build_schedule_discovery_suite,
 }
+SLOW_SUITE_KEYS = {"schedule-discovery"}
+
+
+def select_suite_keys(requested: list[str]) -> list[str]:
+    """Keep the bus-sensitive discovery benchmark opt-in when selecting all."""
+    if "all" not in requested:
+        return list(requested)
+    selected = [key for key in SUITE_BUILDERS if key not in SLOW_SUITE_KEYS]
+    selected.extend(key for key in requested if key in SLOW_SUITE_KEYS)
+    return selected
+
+
+def suite_run_counts(key: str, args: argparse.Namespace) -> tuple[int, int]:
+    """Choose safe defaults for slow suites while honoring explicit CLI counts."""
+    defaults = (
+        (1, 0)
+        if key in SLOW_SUITE_KEYS
+        else (
+            DEFAULT_TEST_RUNS,
+            DEFAULT_WARMUP_RUNS,
+        )
+    )
+    runs = defaults[0] if args.runs is None else args.runs
+    warmup = defaults[1] if args.warmup is None else args.warmup
+    return runs, warmup
 
 
 # ---------------------------------------------------------------------------
@@ -572,7 +653,7 @@ SUITE_BUILDERS: dict[str, Callable[[BSBLAN], BenchmarkSuite]] = {
 # ---------------------------------------------------------------------------
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Parse command line arguments."""
     parser = argparse.ArgumentParser(
         description="BSB-LAN API speed comparison benchmarks",
@@ -584,6 +665,7 @@ def parse_args() -> argparse.Namespace:
             "  python examples/speed_test.py --suite dual-circuit\n"
             "  python examples/speed_test.py --suite basic scalability\n"
             "  python examples/speed_test.py --runs 20 --warmup 5\n"
+            "  python examples/speed_test.py --suite schedule-discovery\n"
         ),
     )
     parser.add_argument(
@@ -591,26 +673,35 @@ def parse_args() -> argparse.Namespace:
         nargs="+",
         choices=[*SUITE_BUILDERS, "all"],
         default=["all"],
-        help="Which benchmark suite(s) to run (default: all)",
+        help=(
+            "Which benchmark suite(s) to run (default: all; schedule-discovery "
+            "is opt-in even with --suite all)"
+        ),
     )
     parser.add_argument(
         "--runs",
         type=int,
-        default=DEFAULT_TEST_RUNS,
-        help=(f"Number of timed test runs (default: {DEFAULT_TEST_RUNS})"),
+        default=None,
+        help=(
+            f"Number of timed test runs (default: {DEFAULT_TEST_RUNS}, "
+            "or 1 for schedule discovery)"
+        ),
     )
     parser.add_argument(
         "--warmup",
         type=int,
-        default=DEFAULT_WARMUP_RUNS,
-        help=(f"Number of warmup runs (default: {DEFAULT_WARMUP_RUNS})"),
+        default=None,
+        help=(
+            f"Number of warmup runs (default: {DEFAULT_WARMUP_RUNS}, "
+            "or 0 for schedule discovery)"
+        ),
     )
     parser.add_argument(
         "--list-suites",
         action="store_true",
         help="List available benchmark suites and exit",
     )
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 # ---------------------------------------------------------------------------
@@ -628,9 +719,7 @@ async def main() -> None:
             print(f"  {key}")
         return
 
-    suite_keys: list[str] = (
-        list(SUITE_BUILDERS.keys()) if "all" in args.suite else args.suite
-    )
+    suite_keys = select_suite_keys(args.suite)
 
     print("=" * 60)
     print("BSB-LAN API Speed Comparison Benchmark")
@@ -648,7 +737,11 @@ async def main() -> None:
 
     print(f"\nConnecting to: {host}:{port}")
     print(f"Suites: {', '.join(suite_keys)}")
-    print(f"Runs: {args.runs} (warmup: {args.warmup})")
+    print(
+        "Run counts: explicit overrides"
+        if args.runs is not None or args.warmup is not None
+        else "Run counts: suite-specific defaults"
+    )
 
     passkey = env_config.get("passkey")
     username = env_config.get("username")
@@ -671,10 +764,12 @@ async def main() -> None:
         for key in suite_keys:
             builder = SUITE_BUILDERS[key]
             suite = builder(bsblan)
+            runs, warmup = suite_run_counts(key, args)
+            print(f"Runs for {suite.name}: {runs} (warmup: {warmup})")
             results = await run_suite(
                 suite,
-                num_runs=args.runs,
-                warmup_runs=args.warmup,
+                num_runs=runs,
+                warmup_runs=warmup,
             )
             all_results[suite.name] = results
             print_suite_results(suite.name, results)
