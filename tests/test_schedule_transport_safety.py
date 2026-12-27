@@ -152,6 +152,32 @@ async def test_http_errors_are_not_reclassified(
     assert calls == [("POST", "/JQ", PARAMS)]
 
 
+async def test_concurrent_http_requests_are_serialized_on_one_client(
+    aresponses: ResponsesMockServer,
+) -> None:
+    """The bus-facing HTTP client must not overlap concurrent requests."""
+    active = 0
+    peak_active = 0
+
+    async def handler(_request: Any) -> Any:
+        nonlocal active, peak_active
+        active += 1
+        peak_active = max(peak_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return aresponses.Response(text="{}")
+
+    aresponses.add("example.com", "/JQ", "POST", handler, repeat=2)
+    async with aiohttp.ClientSession() as session:
+        client = BSBLAN(configured(), session=session)
+        await asyncio.gather(
+            client._request(params={"Parameter": "700"}),
+            client._request(params={"Parameter": "710"}),
+        )
+
+    assert peak_active == 1
+
+
 async def test_http_success_and_exact_query(aresponses: ResponsesMockServer) -> None:
     """Send the seven explicit IDs to the existing HTTP endpoint."""
     calls: list[tuple[str, str, str | None]] = []

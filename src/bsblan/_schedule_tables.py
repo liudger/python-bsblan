@@ -8,7 +8,7 @@ from .exceptions import BSBLANMalformedResponseError
 from .models import DataType
 
 TableStatus = Literal["match", "retry", "incompatible"]
-type TableKey = tuple[tuple[tuple[str, str], ...], int]
+type TableKey = tuple[tuple[str, ...], int]
 
 
 def _parameter_table_status(

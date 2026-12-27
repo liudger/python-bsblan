@@ -49,9 +49,14 @@ Read and write methods share the immutable manual overrides in
 `heating={1: profile_1, 2: profile_2}` and selected by the same `circuit` identifier
 used by the read/write methods. Missing groups attempt evidence-backed automatic
 resolution using `schedule_profiles`, matching declared `table_parameters` or an
-asserted active `schedule_table`. Built-in RVS21 profiles cover the exact verified
-integer `5.0.82` layout and issue-confirmed decimal HC1/DHW `5.1.1` layout; HC2
-uses integer IDs in both. Decimal HC2 and other installations are not inferred.
+asserted active `schedule_table`. Built-in RVS21 profiles cover the verified
+integer and decimal table layouts for the documented RVS21 controller scope; HC2
+uses integer IDs in both. For overlapping wildcard candidates, the resolver probes
+Tuesday markers in one `/JC` request (decimal IDs before integer IDs), then
+verifies the selected profile's full seven-day `/JC` signature and `/JQ`
+compatibility before enabling schedule access. Observed firmware versions are
+provenance, not the selection key, when a complete table signature is declared.
+Decimal HC2 and other installations are not inferred.
 Unknown installations never receive guessed fallback IDs; `schedule_profiles=()`
 opts out.
 
@@ -75,6 +80,14 @@ Schedule setters validate and encode the entire update before discovery I/O.
 Fresh layout/value permission denials are both retained, and target/proof guards
 run before every actual schedule request attempt, including transport retries.
 
+Each `BSBLAN` instance serializes its HTTP requests, and its complete schedule
+operations are serialized with each other. This avoids overlapping bus requests
+and interleaving schedule writes from one client. The lock is per instance; it
+does not coordinate separate clients or integrations. If a caller supplies an
+`aiohttp.ClientSession`, callbacks invoked during its request/response path—including
+middleware, trace hooks and async `raise_for_status` callbacks—must not await another
+network method on that same `BSBLAN` instance while handling a request.
+
 `probe_schedule_candidate("rvs21_211_127_dhw_decimal")` remains an explicit read-only probe
 of the issue's seven decimal DHW IDs for devices outside the exact built-in profile
 scope. Its immutable `ScheduleCandidateProbe` result is **never enabled** and does
@@ -89,6 +102,11 @@ Schedule setters can proceed with explicit individual `readwrite=0` evidence,
 checking fresh `/JC` structures for the populated IDs when needed. Explicit
 read-only/write-only flags remain denied; see
 [parameter permissions](../schedule-profiles.md#parameter-permissions-versus-gateway-defaults).
+Automatic profiles that rely only on a `schedule_table` assertion and omit
+`table_parameters` have no declared row signature for permission-fallback checks.
+If the gateway default is disabled and fresh `/JQ` values omit individual flags,
+automatic writes fail closed; declare the complete seven-day signature or provide
+a caller-confirmed manual mapping.
 
 The [shared models](models.md#schedules) describe mappings, snapshots, intervals,
 and partial updates. [Schedule exceptions](exceptions.md) expose absent mappings

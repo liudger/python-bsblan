@@ -57,13 +57,17 @@ weekday mappings, supplied as manual overrides or evidence-backed profiles with
 read-only compatibility probes. `discover_schedules()` exposes per-group
 availability and repair/retry advice. Validated mappings are reused for fresh
 reads, and HA can defer discovery until startup traffic settles. Built-in RVS21
-profiles support integer weekday IDs for HC1, HC2 and DHW on the verified
-`5.0.82` build, and the issue-confirmed decimal IDs for HC1/DHW on the exact
-`5.1.1-20260316232429` BSB installation. Decimal HC2 is not included. Other
-installations remain disabled unless an evidence-backed profile or manual mapping
-is configured. `probe_schedule_candidate("rvs21_211_127_dhw_decimal")` remains a
-read-only diagnostic for other candidate DHW installations; it does not enable a
-group. See [schedule profiles](docs/schedule-profiles.md) and the
+profiles cover the exact `RVS21.831F/127` family 211/variant 127 BSB destination
+0 scope with integer HC1/HC2/DHW mappings and decimal HC1/DHW plus integer HC2
+mappings, selected by active table layout. When wildcard candidates overlap, the
+resolver probes Tuesday marker IDs in one `/JC` request (decimal IDs before
+integer IDs), then verifies the selected profile's full seven-day `/JC` signature
+and `/JQ` compatibility before enabling reads/writes. Firmware versions in the
+evidence are provenance, not selectors for these profiles. Decimal HC2 is not
+included. Other installations remain disabled unless an evidence-backed profile or
+manual mapping is configured. `probe_schedule_candidate("rvs21_211_127_dhw_decimal")`
+remains a read-only diagnostic for other candidate DHW installations; it does not
+enable a group. See [schedule profiles](docs/schedule-profiles.md) and the
 [breaking API migration guide](docs/schedule-migration.md)
 before updating the Home Assistant integration.
 
