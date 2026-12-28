@@ -20,7 +20,7 @@ configuration.
 | Group | Integer | Decimal                | Category range starts at |
 | ----- | ------- | ---------------------- | ------------------------ |
 | HC1   | 501-507 | 501, 501.1-501.6       | 501                      |
-| HC2   | 521-527 | none                   | 521                      |
+| HC2   | 521-527 | 521, 521.1-521.6       | 521                      |
 | DHW   | 561-567 | 561, 561.1-561.6       | 561                      |
 
 ## Rules
@@ -39,7 +39,7 @@ an integer destination. Each group is enabled on its own, only when:
 - their names are Monday to Sunday, in order, in one BSB-LAN language;
 - all seven `/JQ` values are active, parsable time programs.
 
-Decimal is tried first (Tuesday marker `501.1` / `561.1`), then integer, as for
+Decimal is tried first (Tuesday marker `501.1` / `521.1` / `561.1`), then integer, as for
 the built-in profiles. A missing or incomplete answer means retry, not guess.
 
 ## Behaviour
@@ -57,11 +57,13 @@ the built-in profiles. A missing or incomplete answer means retry, not guess.
 
 ## Non-goals
 
-No scan for other parameter ranges, no decimal HC2, no HC3 or program 5. Users
+No scan for other parameter ranges, no HC3 or program 5. Users
 with another layout use `schedule_mappings`, which already exists.
 
 ## Evidence and limits
 
+- Decimal HC2 has not been observed on any device; it follows the HC1 and DHW
+  pattern at the owner's request. The built-in profiles are unchanged.
 - Weekday names: `ENUM_WEEKDAY_*` in BSB-LAN's language files (checked at
   `f83a22d`). Languages without them are not recognised.
 - Time-switch categories were observed on one real controller.
