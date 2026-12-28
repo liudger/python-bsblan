@@ -43,6 +43,10 @@ if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
 
+# Mappings resolved from device evidence, not confirmed by the caller.
+_AUTOMATIC_SOURCES = frozenset({"profile", "default"})
+
+
 def _parse_observation(name: Weekday, param: str, raw: Any) -> ScheduleDay:
     """Keep malformed metadata distinct from unsupported interval text."""
     if (
@@ -449,7 +453,7 @@ class ScheduleManager:
             f"Invalid {kind} schedule circuit {circuit} "
             f"response for IDs {list(days.values())}"
         )
-        automatic = resolution.availability.source == "profile"
+        automatic = resolution.availability.source in _AUTOMATIC_SOURCES
         metadata = self._profile_key()
         generation = self._profile_generation
         try:
@@ -667,7 +671,7 @@ class ScheduleManager:
         encoded = _encoded_update(update)
         resolution = await self._resolve(kind, circuit, refresh=True)
         mapping = resolution.mapping
-        automatic = resolution.availability.source == "profile"
+        automatic = resolution.availability.source in _AUTOMATIC_SOURCES
         metadata = self._profile_key() if automatic else self._metadata_key()
         generation = self._profile_generation
         commands = [(name, getattr(mapping, name), value) for name, value in encoded]
