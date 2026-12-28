@@ -49,8 +49,10 @@ Fresh readback verified all seven parsed and raw day values were restored, with
 thermostat settings unchanged. DHW discovery/reads were verified; DHW was not
 modified. HC2 integer IDs (`521`–`527`) are included as requested, but the library
 enables HC2 only after fresh `/JC` confirms its weekday labels, TIMEPROG type and
-destination and `/JQ` confirms compatible values. No HC2 live write verification
-is claimed. No private program values or credentials are recorded in fixtures.
+destination and `/JQ` confirms compatible values. A later live test on the integer
+layout changed one HC1 and one HC2 day, read them back and restored all seven days
+of both circuits; HC2 was present but not in use. No private program values or
+credentials are recorded in fixtures.
 The firmware version-header commit is **not** a checksum of the untracked custom
 table; no such claim is made.
 

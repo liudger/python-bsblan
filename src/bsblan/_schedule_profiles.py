@@ -760,14 +760,33 @@ class ScheduleProfileResolver:
                 base_path="/JC=" + ",".join(requested_ids)
             )
         except BSBLANMalformedResponseError:
-            self._table_statuses.clear()
-            self._signature_revisions.clear()
-            self._table_epoch += 1
-            self._marker_selections.clear()
-            self._marker_revisions.clear()
-            tables.invalidated_marker_selections.update(tables.marker_selections)
-            self._table_revision += 1
+            self._revoke_table_trust(tables)
             raise
+
+    def _revoke_table_trust(self, tables: _TableProbeCache) -> None:
+        """Discard all table and marker evidence after an unreadable response."""
+        self._table_statuses.clear()
+        self._signature_revisions.clear()
+        self._table_epoch += 1
+        self._marker_selections.clear()
+        self._marker_revisions.clear()
+        tables.invalidated_marker_selections.update(tables.marker_selections)
+        self._table_revision += 1
+
+    def revoke_observed_tables(self) -> None:
+        """Revoke trust when a JC request outside discovery was unreadable."""
+        self._revoke_table_trust(_TableProbeCache())
+
+    def observe_table_rows(
+        self, requested_ids: tuple[str, ...], response: dict[str, Any]
+    ) -> None:
+        """Apply JC rows fetched outside discovery to all destination-bound proofs."""
+        if self._identity_key is None:
+            return
+        identity = dict(cast("tuple[tuple[str, Any], ...]", self._identity_key))
+        destination = identity["destination"]
+        self._observe_rows(requested_ids, destination, response, _TableProbeCache())
+        self._refresh_table_statuses(requested_ids, destination, response)
 
     def _observe_rows(
         self,
