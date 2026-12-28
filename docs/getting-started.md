@@ -268,9 +268,9 @@ incomplete device probes return
 HC1/DHW IDs (with integer HC2) for the exact `RVS21.831F/127` family 211/variant
 127 BSB destination 0 controller scope. Firmware versions cited in evidence are
 provenance, not selectors for these table-backed profiles. Both profiles require
-fresh active-layout and value checks. Decimal HC2 and other layouts are not
-included. Other installations remain disabled until a supported profile or
-explicit override is available. Additional deployments can supply evidence-backed
+fresh active-layout and value checks. Other installations use the
+[default layout](schedule-profiles.md#default-layout) when its checks pass
+(`source="default"`, disable with `schedule_default=False`). Additional deployments can supply evidence-backed
 `schedule_profiles` with declared `table_parameters`, or assert a verified
 `schedule_table`. Firmware alone is not sufficient. See
 [evidence-backed profiles](schedule-profiles.md) for scope and HA consumer
@@ -280,7 +280,7 @@ coordinate it with polling; the library adds no startup timer. The explicit
 other candidate devices; it never enables a group. Explicit `schedule_mappings`
 take precedence per group.
 
-Without an override or compatible profile, that group raises
+Without an override, compatible profile or default layout, that group raises
 `BSBLANScheduleMappingError`; with no profiles configured this remains a local
 failure before schedule I/O. Ordinary climate monitoring remains available.
 Known PPS schedules are rejected locally with `BSBLANUnsupportedFeatureError`.

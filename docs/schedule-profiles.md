@@ -1,9 +1,11 @@
-# Evidence-backed schedule profiles
+# Schedule profiles and the default layout
 
 Schedule setup can use a profile instead of entering seven weekday IDs for every
 heating/DHW group. **Profiles establish weekday meaning; runtime probes only
 check compatibility.** Matching names, firmware versions or seven readable
-TIMEPROG parameters are not evidence of weekday assignments.
+TIMEPROG parameters are not evidence of weekday assignments. The one exception
+is the [default layout](#default-layout), which is an assumption and is reported
+as such.
 
 ## Current support and defaults
 
@@ -13,9 +15,40 @@ TIMEPROG parameters are not evidence of weekday assignments.
 - [Decimal RVS21 profile](#decimal-rvs21-profile)
 
 Matching installations can enable HC1, HC2 and DHW without manual weekday
-mappings or a `schedule_table` option. Unknown installations/groups stay
-disabled; ordinary climate monitoring is unaffected. Use
-`schedule_profiles=()` to disable automatic profile selection.
+mappings or a `schedule_table` option. Other installations use the
+[default layout](#default-layout) where its checks pass. Use
+`schedule_profiles=()` to disable all automatic selection.
+
+## Default layout
+
+Selection order per group: manual `schedule_mappings`, then a specific profile
+matching the device identity, then the default. A matching specific profile that
+fails, is ambiguous or is incomplete never falls back.
+
+| Group | Integer IDs | Decimal IDs          | Category starts at |
+| ----- | ----------- | -------------------- | ------------------ |
+| HC1   | 501-507     | 501, 501.1-501.6     | 501                |
+| HC2   | 521-527     | 521, 521.1-521.6     | 521                |
+| DHW   | 561-567     | 561, 561.1-561.6     | 561                |
+
+The default ignores controller, family and variant. It needs a BSB or LPB bus and
+enables each group only when `/JK=ALL` has a category starting at the base ID and
+covering the week, all seven `/JC` rows are TIMEPROG parameters for the
+destination, their names are Monday to Sunday in one BSB-LAN language, and all
+seven `/JQ` values are usable time programs. Decimal is tried first. Recognised
+day names are Czech, German, English, French, Hungarian, Italian, Polish and
+Russian; BSB-LAN languages without their own names show German or English.
+
+Such groups report `source="default"`. Reads and writes are enabled, with the
+same fresh probes and permission checks as profile mappings.
+
+**Limitations:** names and categories do not prove which physical function a
+program drives, so an installation that routes a program differently can have the
+wrong program changed. Decimal HC2 has not been observed on any device. BSB-LAN
+needs device-specific parameter definitions that include these IDs.
+
+Turn the default off with `schedule_default=False` (or `schedule_profiles=()`, or
+a `schedule_table` assertion). To use another layout, set `schedule_mappings`.
 
 Verified deployments can supply `BSBLANConfig.schedule_profiles`. Each immutable
 `ScheduleProfile` records an ID, an evidence reference, an exact

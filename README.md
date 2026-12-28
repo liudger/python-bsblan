@@ -63,9 +63,11 @@ mappings, selected by active table layout. When wildcard candidates overlap, the
 resolver probes Tuesday marker IDs in one `/JC` request (decimal IDs before
 integer IDs), then verifies the selected profile's full seven-day `/JC` signature
 and `/JQ` compatibility before enabling reads/writes. Firmware versions in the
-evidence are provenance, not selectors for these profiles. Decimal HC2 is not
-included. Other installations remain disabled unless an evidence-backed profile or
-manual mapping is configured. `probe_schedule_candidate("rvs21_211_127_dhw_decimal")`
+evidence are provenance, not selectors for these profiles. Other installations
+use the [default layout](docs/schedule-profiles.md#default-layout) (501/521/561,
+integer or decimal) when its checks pass; this is an assumption about what each
+program controls. Disable it with `schedule_default=False`, or set your own
+`schedule_mappings`. `probe_schedule_candidate("rvs21_211_127_dhw_decimal")`
 remains a read-only diagnostic for other candidate DHW installations; it does not
 enable a group. See [schedule profiles](docs/schedule-profiles.md) and the
 [breaking API migration guide](docs/schedule-migration.md)
