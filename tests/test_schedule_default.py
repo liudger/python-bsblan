@@ -307,8 +307,10 @@ async def test_malformed_category_response_raises(categories: Any) -> None:
     device = FakeDevice()
     device.categories = categories
 
+    client = client_for(device)
+
     with pytest.raises(BSBLANMalformedResponseError):
-        await client_for(device).discover_schedules()
+        await client.discover_schedules()
 
 
 CHANGE = ScheduleUpdate(monday=DaySchedule.from_bsblan_format("07:00-09:00"))
@@ -421,8 +423,10 @@ async def test_inconclusive_decimal_marker_blocks_integer_write(
     device = FakeDevice({**week(), **week(decimal=True)})
     device.broken = {"501.1": broken}
 
+    client = client_for(device)
+
     with pytest.raises(BSBLANScheduleProbeError):
-        await client_for(device).set_heating_schedule(CHANGE)
+        await client.set_heating_schedule(CHANGE)
 
     assert "/JS" not in device.calls
 
@@ -477,8 +481,10 @@ async def test_missing_category_endpoint_keeps_manual_groups() -> None:
 
 async def test_failing_category_request_still_raises() -> None:
     """Server errors stay connection errors, not an unsupported layout."""
+    client = http_client(FakeDevice(), 500)
+
     with pytest.raises(BSBLANConnectionError):
-        await http_client(FakeDevice(), 500).discover_schedules()
+        await client.discover_schedules()
 
 
 @pytest.mark.parametrize("enabled", [True, False])
