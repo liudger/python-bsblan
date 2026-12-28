@@ -8,6 +8,11 @@ from dataclasses import field as dataclass_field
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from ._permissions import read_write_permission
+from ._schedule_default import (
+    DEFAULT_BASE_IDS,
+    default_profiles,
+    has_time_switch_category,
+)
 from ._schedule_tables import TableKey, TableStatus, table_status
 from .exceptions import (
     BSBLANInvalidParameterError,
@@ -70,6 +75,7 @@ class _TableProbeCache:
     invalidated_marker_selections: set[tuple[ScheduleKind, int | None]] = (
         dataclass_field(default_factory=set)
     )
+    categories: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -322,7 +328,7 @@ def _ordered_unique_parameters(parameters: tuple[str, ...]) -> tuple[str, ...]:
 class ScheduleProfileResolver:
     """Refresh identity and probe candidates without caching failures or writing."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913
         self,
         *,
         request: Callable[..., Awaitable[dict[str, Any]]],
@@ -330,6 +336,7 @@ class ScheduleProfileResolver:
         profiles: tuple[ScheduleProfile, ...],
         table: str | None,
         guard: Callable[[], object] = lambda: None,
+        default: bool = False,
     ) -> None:
         """Capture immutable profile declarations and the deployment table ID."""
         self._request = request
@@ -337,6 +344,7 @@ class ScheduleProfileResolver:
         self._profiles = profiles
         self._table = table
         self._guard = guard
+        self._default = default
         self._identity_key: object = None
         self._table_statuses: dict[_TableSignatureKey, tuple[TableStatus, bool]] = {}
         self._signature_revisions: dict[_TableSignatureKey, int] = {}
@@ -389,7 +397,11 @@ class ScheduleProfileResolver:
         """Read identity facts, never derive active-table meaning from values."""
         if not self._profiles:
             return None, "profile_unknown"
-        if not self._table and not any(p.table_parameters for p in self._profiles):
+        if not (
+            self._default
+            or self._table
+            or any(p.table_parameters for p in self._profiles)
+        ):
             return None, "table_unknown"
         self._guard()
         device = await self._device()
@@ -398,15 +410,15 @@ class ScheduleProfileResolver:
             return None, "bus_unknown_or_unsupported"
         response = await self._checked_request({"Parameter": "6224,6225,6226"})
         values, reason = _controller_values(response)
-        if values is None:
+        if values is None and not (self._default and reason == "identity_unsupported"):
             return None, reason
         identity = {
             "firmware_version": device.version,
             "bus": device.bus,
             "destination": device.busdest,
-            "controller": values[0],
-            "family": int(values[1]),
-            "variant": int(values[2]),
+            "controller": values[0] if values else None,
+            "family": int(values[1]) if values else None,
+            "variant": int(values[2]) if values else None,
             "table": self._table,
         }
         return identity, "identity_matched"
@@ -1083,6 +1095,41 @@ class ScheduleProfileResolver:
         profile, mapping, table_response, signature = verified[0]
         return profile, mapping, table_response, signature, tuple(candidate_states)
 
+    async def _group_candidates(
+        self,
+        kind: ScheduleKind,
+        circuit: int | None,
+        identity: dict[str, Any],
+        tables: _TableProbeCache,
+    ) -> tuple[
+        list[tuple[ScheduleProfile, ScheduleMapping]],
+        Literal["profile", "default"],
+        str,
+    ]:
+        """Offer matching profiles, else the common layout where /JK declares it."""
+        candidates, reason = self._matching_candidates(kind, circuit, identity)
+        if candidates or reason != "profile_unknown" or not self._default:
+            return candidates, "profile", reason
+        if tables.categories is None:
+            tables.categories = await self._checked_request(base_path="/JK=ALL")
+        if not has_time_switch_category(
+            tables.categories, DEFAULT_BASE_IDS[(kind, circuit)]
+        ):
+            return [], "default", "category_missing"
+        candidates = [
+            (
+                profile,
+                cast(
+                    "ScheduleMapping",
+                    profile.mappings.hot_water
+                    if kind == "hot_water"
+                    else profile.mappings.heating.get(circuit),
+                ),
+            )
+            for profile in default_profiles(identity["bus"], identity["destination"])
+        ]
+        return candidates, "default", reason
+
     async def _resolve(
         self,
         kind: ScheduleKind,
@@ -1100,9 +1147,15 @@ class ScheduleProfileResolver:
                 reason,
             )
 
-        candidates, missing_reason = self._matching_candidates(kind, circuit, identity)
+        candidates, source, missing_reason = await self._group_candidates(
+            kind, circuit, identity, tables
+        )
         if not candidates:
-            return self._availability(common, "unknown", missing_reason)
+            return self._availability(
+                common,
+                "incompatible" if missing_reason == "category_missing" else "unknown",
+                missing_reason,
+            )
 
         candidate_probes = await self._candidate_probes(common, candidates, tables)
         if isinstance(candidate_probes, _ScheduleResolution):
@@ -1140,7 +1193,7 @@ class ScheduleProfileResolver:
                         reason="table_incomplete"
                         if table_status_result == "retry"
                         else "table_incompatible",
-                        source="profile",
+                        source=source,
                         profile_id=profile.id,
                     ),
                     table_signature=signature,
@@ -1155,7 +1208,7 @@ class ScheduleProfileResolver:
                 "retry": "probe_incomplete",
                 "incompatible": "probe_incompatible",
             }[status],
-            source="profile",
+            source=source,
             profile_id=profile.id,
         )
         return _ScheduleResolution(

@@ -94,6 +94,7 @@ class BSBLANConfig:
     schedule_mappings: ScheduleMappings = field(default_factory=ScheduleMappings)
     schedule_profiles: tuple[ScheduleProfile, ...] = STANDARD_SCHEDULE_PROFILES
     schedule_table: str | None = None
+    schedule_default: bool = True
 
 
 @dataclass
@@ -169,6 +170,11 @@ class BSBLAN:
                     for profile in transport_config.schedule_profiles
                 ),
                 table=transport_config.schedule_table,
+                default=(
+                    transport_config.schedule_default
+                    and bool(transport_config.schedule_profiles)
+                    and transport_config.schedule_table is None
+                ),
                 guard=lambda: self._schedules.profile_guard(),  # noqa: PLW0108
             ),
             metadata_key=self._schedule_metadata_key,
