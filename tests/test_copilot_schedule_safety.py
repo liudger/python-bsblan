@@ -1528,3 +1528,102 @@ async def test_cancelled_write_resets_guard_before_followup_read() -> None:
         task.cancel()
         assert await task == {}
         assert session.request.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "contradiction", ["renamed-row", "non-object-envelope", "unreadable-body"]
+)
+async def test_manual_permission_probe_revokes_cached_automatic_mapping(
+    contradiction: str,
+) -> None:
+    """A permission /JC for one group also invalidates other groups' evidence."""
+    hc1 = synthetic_profile(
+        id="cached-hc1",
+        mappings=ScheduleMappings(heating={1: PROFILE_MAPPING}),
+        table_parameters=tuple((param, "hc1") for param in PROFILE_IDS),
+    )
+    manual_hc2 = ScheduleMapping(
+        **dict(zip(PROFILE_DAYS, (PROFILE_IDS[0], *ALTERNATE_IDS[1:]), strict=True))
+    )
+    layout = {
+        param: {"name": "hc1", "dataType": 9, "destination": 0, "error": 0}
+        for param in PROFILE_IDS
+    }
+    renamed: Any = {
+        PROFILE_IDS[0]: {**layout[PROFILE_IDS[0]], "name": "other", "readwrite": 0}
+    }
+    probe = [device(buswritable=0, version="test-build"), profile_controller_data()]
+    values_ = {param: profile_entity() for param in PROFILE_IDS}
+    client = BSBLAN(
+        BSBLANConfig(
+            host="example.com",
+            schedule_profiles=(hc1,),
+            schedule_table="synthetic-test-table",
+            schedule_mappings=ScheduleMappings(heating={2: manual_hc2}),
+        )
+    )
+    client._request = AsyncMock(
+        side_effect=[
+            *probe,
+            layout,
+            values_,
+            {
+                "renamed-row": renamed,
+                "non-object-envelope": [renamed],
+                "unreadable-body": BSBLANMalformedResponseError("bad body"),
+            }[contradiction],
+            *(
+                [{PROFILE_IDS[0]: {"status": 1}}]
+                if contradiction == "renamed-row"
+                else []
+            ),
+            *probe,
+            layout,
+            values_,
+        ]
+    )
+    await client.heating_schedule()
+
+    if contradiction == "renamed-row":
+        await client.set_heating_schedule(CHANGE, circuit=2)
+    else:
+        with pytest.raises(BSBLANMalformedResponseError):
+            await client.set_heating_schedule(CHANGE, circuit=2)
+    before = client._request.await_count
+    await client.heating_schedule()
+
+    assert client._request.await_count == before + 4
+
+
+async def test_matching_permission_probe_still_allows_automatic_write() -> None:
+    """Observing consistent fallback rows must not block a legitimate write."""
+    hc1 = synthetic_profile(
+        id="writable-hc1",
+        mappings=ScheduleMappings(heating={1: PROFILE_MAPPING}),
+        table_parameters=tuple((param, "hc1") for param in PROFILE_IDS),
+    )
+    layout = {
+        param: {"name": "hc1", "dataType": 9, "destination": 0, "error": 0}
+        for param in PROFILE_IDS
+    }
+    client = BSBLAN(
+        BSBLANConfig(
+            host="example.com",
+            schedule_profiles=(hc1,),
+            schedule_table="synthetic-test-table",
+        )
+    )
+    client._request = AsyncMock(
+        side_effect=[
+            device(buswritable=0, version="test-build"),
+            profile_controller_data(),
+            layout,
+            {param: profile_entity() for param in PROFILE_IDS},
+            {PROFILE_IDS[0]: {**layout[PROFILE_IDS[0]], "readwrite": 0}},
+            {PROFILE_IDS[0]: {"status": 1}},
+        ]
+    )
+
+    await client.set_heating_schedule(CHANGE)
+
+    assert client._request.await_args_list[-1].kwargs["base_path"] == "/JS"

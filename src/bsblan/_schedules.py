@@ -558,13 +558,19 @@ class ScheduleManager:
         self, params: tuple[str, ...], key: tuple[object, bool]
     ) -> dict[str, Any]:
         """Fetch a fresh permission table and keep it bound to current metadata."""
-        structure = await self._request(base_path=f"/JC={','.join(params)}")
+        try:
+            structure = await self._request(base_path=f"/JC={','.join(params)}")
+        except BSBLANMalformedResponseError:
+            self._profile_resolver.revoke_observed_tables()
+            raise
         if not isinstance(structure, dict):
+            self._profile_resolver.revoke_observed_tables()
             msg = "Invalid schedule permission structure response"
             raise BSBLANMalformedResponseError(msg)
         if self._permission_key() != key:
             msg = "Schedule permission metadata changed during preflight"
             raise BSBLANUnsupportedFeatureError(msg)
+        self._profile_resolver.observe_table_rows(params, structure)
         return structure
 
     async def _read_permission_structure(
@@ -609,6 +615,10 @@ class ScheduleManager:
                 permissions.update(
                     await self._read_permission_structure(missing, key, context)
                 )
+                # A manual mapping does not depend on revoked table evidence;
+                # an automatic one still fails the permission check below.
+                if not context.automatic:
+                    key = self._permission_key()
         for param in params:
             self._ensure_writable(param, key, permission=permissions[param])
         return permissions, key
