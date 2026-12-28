@@ -74,7 +74,10 @@ configured profile registry. Unknown profiles/layouts raise
 discovery and preserves a local no-I/O failure for unmapped groups. Installations
 without a matching profile now use the
 [default layout](schedule-profiles.md#default-layout) unless
-`schedule_default=False`; schedules never affect non-schedule climate monitoring. Invalid mapping
+`schedule_default=False`; schedules never affect non-schedule climate monitoring.
+This also applies with a custom `schedule_profiles` registry: it is not an
+allowlist unless you set `schedule_default=False`. The exact-identity rules below
+describe profiles, not the default. Invalid mapping
 construction fails validation locally. Known PPS schedules remain unsupported.
 
 Automatic groups require exact installation identity and read-only compatibility
