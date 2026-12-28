@@ -167,10 +167,10 @@ async def test_permission_fallback_rejects_unverifiable_layouts(
         "heating", 1, automatic=True, expected_layout=expected_layout
     )
 
+    key = manager._permission_key()
+
     with pytest.raises(BSBLANScheduleProbeError) as err:
-        await manager._read_permission_structure(
-            ("700",), manager._permission_key(), context
-        )
+        await manager._read_permission_structure(("700",), key, context)
 
     assert err.value.reason == expected_reason
 
@@ -198,10 +198,10 @@ async def test_malformed_permission_row_is_not_masked_by_prior_mismatch() -> Non
         "heating", 1, automatic=True, expected_layout=expected_layout
     )
 
+    key = manager._permission_key()
+
     with pytest.raises(BSBLANMalformedResponseError):
-        await manager._read_permission_structure(
-            ("700", "710"), manager._permission_key(), context
-        )
+        await manager._read_permission_structure(("700", "710"), key, context)
 
 
 async def test_permission_fallback_validates_each_populated_layout_row() -> None:

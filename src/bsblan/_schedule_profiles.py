@@ -236,26 +236,66 @@ def _prior_table_status(
             return table_status(response, expected, destination)
         except BSBLANMalformedResponseError:
             return "retry"
-    if previous_status == "retry":
+    outcomes = {
+        _overlap_row_status(response, param, name, destination, previous_status)
+        for param, name in overlapping
+    }
+    if previous_status == "retry" or "retry" in outcomes:
         return "retry"
-    outcomes: list[TableStatus] = []
-    for param, name in overlapping:
-        if param not in response:
-            if previous_status == "incompatible":
-                outcomes.append("retry")
-            continue
-        try:
-            outcomes.append(table_status(response, ((param, name),), destination))
-        except BSBLANMalformedResponseError:
-            outcomes.append("retry")
-    status: TableStatus | None = None
-    if "retry" in outcomes:
-        status = "retry"
-    elif "incompatible" in outcomes:
-        status = "incompatible"
-    elif previous_status == "incompatible":
-        status = "retry"
-    return status
+    if "incompatible" in outcomes:
+        return "incompatible"
+    return "retry" if previous_status == "incompatible" else None
+
+
+def _overlap_row_status(
+    response: dict[str, Any],
+    param: str,
+    name: str,
+    destination: int,
+    previous_status: TableStatus,
+) -> TableStatus | None:
+    """Classify one shared row; omission only reopens an earlier mismatch."""
+    if param not in response:
+        return "retry" if previous_status == "incompatible" else None
+    try:
+        return table_status(response, ((param, name),), destination)
+    except BSBLANMalformedResponseError:
+        return "retry"
+
+
+def _marker_row_status(
+    candidate: _MarkerCandidateState, rows: dict[tuple[str, int], Any]
+) -> TableStatus:
+    """Classify the latest observation of one competing marker row."""
+    destination = candidate.table_signature[1]
+    row = rows.get((candidate.parameter, destination), _MISSING_TABLE_ROW)
+    if row is _MISSING_TABLE_ROW:
+        return "retry"
+    return table_status(
+        {candidate.parameter: row},
+        ((candidate.parameter, candidate.expected_name),),
+        destination,
+    )
+
+
+def _latest_permission_row(
+    previous: dict[str, Any] | None, response: dict[str, Any], param: str
+) -> dict[str, Any] | None:
+    """Keep an observed denial sticky without inventing permission evidence."""
+    denied = isinstance(previous, dict) and read_write_permission(previous) is False
+    if param not in response:
+        return previous if denied else None
+    raw = response[param]
+    if not isinstance(raw, dict):
+        return None
+    if not denied:
+        return raw
+    flags = {
+        field: previous[field]
+        for field in ("readonly", "readwrite")
+        if field in previous
+    }
+    return {**raw, **flags}
 
 
 def _is_decimal_parameter_id(param: str) -> bool:
@@ -421,98 +461,102 @@ class ScheduleProfileResolver:
         """Do not publish mappings contradicted by later table or marker rows."""
         finalized = []
         for resolution in resolutions:
-            if not resolution.availability.enabled or not resolution.candidates:
+            failure = self._batch_failure(resolution, tables)
+            if failure is None:
                 finalized.append(resolution)
                 continue
-            group = (resolution.availability.kind, resolution.availability.circuit)
-            if group in tables.invalidated_marker_selections:
-                availability = resolution.availability.model_copy(
-                    update={"status": "retry", "reason": "discovery_invalidated"}
+            status, reason = failure
+            finalized.append(
+                _ScheduleResolution(
+                    resolution.availability.model_copy(
+                        update={"status": status, "reason": reason}
+                    )
                 )
-                finalized.append(_ScheduleResolution(availability))
-                continue
-            marker_failure = self._marker_selection_failure(resolution, tables)
-            if marker_failure is not None:
-                status, reason = marker_failure
-                availability = resolution.availability.model_copy(
-                    update={"status": status, "reason": reason}
-                )
-                finalized.append(_ScheduleResolution(availability))
-                continue
-            candidates = []
-            for candidate in resolution.candidates:
-                if candidate.table_signature is None:
-                    status = candidate.status
-                else:
-                    current = self._table_statuses.get(candidate.table_signature)
-                    status = "retry" if current is None else current[0]
-                candidates.append((candidate, status))
-            verified = tuple(
-                candidate for candidate, status in candidates if status == "match"
             )
-            incomplete = any(status == "retry" for _, status in candidates)
-            failure = _selection_failure(
-                len(verified),
-                incomplete=incomplete,
-                firmware_independent_candidates=all(
-                    candidate.firmware_independent for candidate, _ in candidates
-                ),
+        self._remember_marker_selections(finalized)
+        return tuple(finalized)
+
+    def _batch_failure(
+        self, resolution: _ScheduleResolution, tables: _TableProbeCache
+    ) -> tuple[Literal["retry", "unknown", "incompatible"], str] | None:
+        """Explain why a later probe revoked an enabled result, if it did."""
+        if not resolution.availability.enabled or not resolution.candidates:
+            return None
+        group = (resolution.availability.kind, resolution.availability.circuit)
+        if group in tables.invalidated_marker_selections:
+            return "retry", "discovery_invalidated"
+        return (
+            self._marker_selection_failure(resolution, tables)
+            or self._candidate_failure(resolution)
+            or self._proof_failure(resolution)
+        )
+
+    def _candidate_failure(
+        self, resolution: _ScheduleResolution
+    ) -> tuple[Literal["retry", "unknown", "incompatible"], str] | None:
+        """Reapply unique-winner selection to the latest table statuses."""
+        candidates = []
+        for candidate in resolution.candidates:
+            if candidate.table_signature is None:
+                status = candidate.status
+            else:
+                current = self._table_statuses.get(candidate.table_signature)
+                status = "retry" if current is None else current[0]
+            candidates.append((candidate, status))
+        verified = tuple(
+            candidate for candidate, status in candidates if status == "match"
+        )
+        failure = _selection_failure(
+            len(verified),
+            incomplete=any(status == "retry" for _, status in candidates),
+            firmware_independent_candidates=all(
+                candidate.firmware_independent for candidate, _ in candidates
+            ),
+        )
+        if failure is not None:
+            return failure
+        winner = verified[0]
+        if (
+            winner.profile_id != resolution.availability.profile_id
+            or winner.table_signature != resolution.table_signature
+        ):
+            return "retry", "discovery_invalidated"
+        return None
+
+    def _proof_failure(
+        self, resolution: _ScheduleResolution
+    ) -> tuple[Literal["retry"], str] | None:
+        """Require fresh values when any signature behind the choice changed."""
+        signature_dependency = (
+            resolution.table_signature is not None
+            or any(
+                candidate.table_signature is not None
+                for candidate in resolution.candidates
             )
-            if failure is not None:
-                status, reason = failure
-                availability = resolution.availability.model_copy(
-                    update={"status": status, "reason": reason}
-                )
-                finalized.append(_ScheduleResolution(availability))
-                continue
-            winner = verified[0]
+            or bool(resolution.marker_candidates)
+        )
+        if signature_dependency and not self.proof_is_current(resolution):
+            return "retry", "discovery_invalidated"
+        return None
+
+    def _remember_marker_selections(
+        self, resolutions: list[_ScheduleResolution]
+    ) -> None:
+        """Keep published marker decisions for cross-call revalidation."""
+        for resolution in resolutions:
+            availability = resolution.availability
             if (
-                winner.profile_id != resolution.availability.profile_id
-                or winner.table_signature != resolution.table_signature
-            ):
-                availability = resolution.availability.model_copy(
-                    update={
-                        "status": "retry",
-                        "reason": "discovery_invalidated",
-                    }
-                )
-                finalized.append(_ScheduleResolution(availability))
-                continue
-            signature_dependency = (
-                resolution.table_signature is not None
-                or any(
-                    candidate.table_signature is not None
-                    for candidate in resolution.candidates
-                )
-                or bool(resolution.marker_candidates)
-            )
-            proof_revision = self._proof_revision(
-                resolution.table_signature,
-                resolution.candidates,
-                resolution.marker_candidates,
-                (resolution.availability.kind, resolution.availability.circuit),
-            )
-            if signature_dependency and resolution.proof_revision != proof_revision:
-                availability = resolution.availability.model_copy(
-                    update={"status": "retry", "reason": "discovery_invalidated"}
-                )
-                finalized.append(_ScheduleResolution(availability))
-                continue
-            finalized.append(resolution)
-        for resolution in finalized:
-            if (
-                resolution.availability.enabled
+                availability.enabled
                 and resolution.marker_candidates
                 and resolution.table_signature is not None
-                and resolution.availability.profile_id is not None
+                and availability.profile_id is not None
             ):
-                group = (resolution.availability.kind, resolution.availability.circuit)
+                group = (availability.kind, availability.circuit)
                 self._marker_selections[group] = _MarkerSelection(
-                    resolution.availability.profile_id,
+                    availability.profile_id,
                     resolution.table_signature,
                     resolution.marker_candidates,
                 )
-        return tuple(finalized)
 
     def _proof_revision(
         self,
@@ -564,32 +608,16 @@ class ScheduleProfileResolver:
         """Compare current rows with the exact selected profile and table layout."""
         if not candidates or table_signature is None:
             return None
-        decimal_matches: list[_MarkerCandidateState] = []
-        integer_matches: list[_MarkerCandidateState] = []
-        incomplete = False
-        for candidate in candidates:
-            row = rows.get(
-                (candidate.parameter, candidate.table_signature[1]),
-                _MISSING_TABLE_ROW,
-            )
-            status = (
-                "retry"
-                if row is _MISSING_TABLE_ROW
-                else table_status(
-                    {candidate.parameter: row},
-                    ((candidate.parameter, candidate.expected_name),),
-                    candidate.table_signature[1],
-                )
-            )
-            if status == "match":
-                bucket = (
-                    decimal_matches
-                    if _is_decimal_parameter_id(candidate.parameter)
-                    else integer_matches
-                )
-                bucket.append(candidate)
-            incomplete |= status == "retry"
-        selected = decimal_matches or integer_matches
+        statuses = [
+            (candidate, _marker_row_status(candidate, rows)) for candidate in candidates
+        ]
+        matches = [candidate for candidate, status in statuses if status == "match"]
+        selected = [
+            candidate
+            for candidate in matches
+            if _is_decimal_parameter_id(candidate.parameter)
+        ] or matches
+        incomplete = any(status == "retry" for _, status in statuses)
         if len(selected) > 1:
             return "unknown", "profile_ambiguous"
         if not selected:
@@ -714,76 +742,73 @@ class ScheduleProfileResolver:
         """Read one JC tuple once, then update shared overlap and permission rows."""
         key = (requested_ids, destination)
         if key not in tables.responses or tables.latest_key != key:
-            try:
-                response = await self._checked_request(
-                    base_path="/JC=" + ",".join(requested_ids)
-                )
-            except BSBLANMalformedResponseError:
-                self._table_statuses.clear()
-                self._signature_revisions.clear()
-                self._table_epoch += 1
-                self._marker_selections.clear()
-                self._marker_revisions.clear()
-                tables.invalidated_marker_selections.update(tables.marker_selections)
-                self._table_revision += 1
-                raise
-            tables.responses[key] = response
+            tables.responses[key] = await self._fetch_table(requested_ids, tables)
             tables.latest_key = key
-            for param in requested_ids:
-                row_key = (param, destination)
-                raw = tables.responses[key].get(param)
-                layout_row = (
-                    raw if param in tables.responses[key] else _MISSING_TABLE_ROW
-                )
-                tables.rows[row_key] = layout_row
-                self._latest_table_rows[row_key] = layout_row
-                previous = tables.permissions.get(row_key)
-                if param not in tables.responses[key]:
-                    permission_row = (
-                        previous
-                        if isinstance(previous, dict)
-                        and read_write_permission(previous) is False
-                        else None
-                    )
-                elif (
-                    isinstance(previous, dict)
-                    and isinstance(raw, dict)
-                    and read_write_permission(previous) is False
-                ):
-                    permission_row = raw.copy()
-                    permission_row.update(
-                        {
-                            field: previous[field]
-                            for field in ("readonly", "readwrite")
-                            if field in previous
-                        }
-                    )
-                else:
-                    permission_row = raw if isinstance(raw, dict) else None
-                tables.permissions[row_key] = permission_row
-            self._revalidate_cached_markers(tables)
+            self._observe_rows(
+                requested_ids, destination, tables.responses[key], tables
+            )
         response = tables.responses[key]
-        for (prior_expected, prior_destination), (
-            previous_status,
-            prior_strictness,
-        ) in tuple(self._table_statuses.items()):
+        self._refresh_table_statuses(requested_ids, destination, response)
+        return response
+
+    async def _fetch_table(
+        self, requested_ids: tuple[str, ...], tables: _TableProbeCache
+    ) -> dict[str, Any]:
+        """Request JC rows; a malformed envelope revokes all table trust."""
+        try:
+            return await self._checked_request(
+                base_path="/JC=" + ",".join(requested_ids)
+            )
+        except BSBLANMalformedResponseError:
+            self._table_statuses.clear()
+            self._signature_revisions.clear()
+            self._table_epoch += 1
+            self._marker_selections.clear()
+            self._marker_revisions.clear()
+            tables.invalidated_marker_selections.update(tables.marker_selections)
+            self._table_revision += 1
+            raise
+
+    def _observe_rows(
+        self,
+        requested_ids: tuple[str, ...],
+        destination: int,
+        response: dict[str, Any],
+        tables: _TableProbeCache,
+    ) -> None:
+        """Record latest layout and permission rows, then recheck markers."""
+        for param in requested_ids:
+            row_key = (param, destination)
+            layout_row = response.get(param, _MISSING_TABLE_ROW)
+            tables.rows[row_key] = layout_row
+            self._latest_table_rows[row_key] = layout_row
+            tables.permissions[row_key] = _latest_permission_row(
+                tables.permissions.get(row_key), response, param
+            )
+        self._revalidate_cached_markers(tables)
+
+    def _refresh_table_statuses(
+        self,
+        requested_ids: tuple[str, ...],
+        destination: int,
+        response: dict[str, Any],
+    ) -> None:
+        """Apply overlapping rows to previously observed signatures."""
+        for (expected, prior_destination), (status, strictness) in tuple(
+            self._table_statuses.items()
+        ):
             if prior_destination != destination:
                 continue
-            current_status = _prior_table_status(
-                response,
-                prior_expected,
-                prior_destination,
-                requested_ids,
-                previous_status,
+            current = _prior_table_status(
+                response, expected, destination, requested_ids, status
             )
-            if current_status is not None:
+            if current is not None:
                 self._record_table_status(
-                    prior_expected,
-                    prior_destination,
-                    current_status,
-                    strict_incomplete_selection=prior_strictness,
+                    expected,
+                    destination,
+                    current,
+                    strict_incomplete_selection=strictness,
                 )
-        return response
 
     async def _verify_table(
         self,
