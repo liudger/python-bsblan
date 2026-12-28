@@ -110,7 +110,7 @@ class ScheduleAvailability(BaseModel):
     circuit: int | None
     status: Literal["enabled", "unknown", "incompatible", "retry"]
     reason: str
-    source: Literal["manual", "profile"] | None = None
+    source: Literal["manual", "profile", "default"] | None = None
     profile_id: str | None = None
 
     @property

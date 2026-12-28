@@ -2,14 +2,115 @@
 
 from __future__ import annotations
 
+from typing import Any
+from unittest.mock import AsyncMock
+
 import pytest
 
+from bsblan import BSBLAN, BSBLANConfig
 from bsblan._schedule_default import (
     WEEKDAY_NAMES,
     default_profiles,
     has_time_switch_category,
 )
 from bsblan.exceptions import BSBLANMalformedResponseError
+from tests.test_schedule_profiles import entity
+
+GROUPS = {("heating", 1): 501, ("heating", 2): 521, ("hot_water", None): 561}
+CATEGORIES = {
+    str(number): {"name": f"program {number}", "min": base, "max": base + 15}
+    for number, base in enumerate((501, 521, 561), start=1)
+}
+
+
+def ids(base: int, *, decimal: bool) -> list[str]:
+    """Return the seven weekday IDs of one group."""
+    if decimal:
+        return [str(base), *(f"{base}.{day}" for day in range(1, 7))]
+    return [str(base + day) for day in range(7)]
+
+
+def week(language: str = "de", *, decimal: bool = False) -> dict[str, str]:
+    """Map every weekday ID of all groups to its translated name."""
+    return {
+        param: name
+        for base in GROUPS.values()
+        for param, name in zip(
+            ids(base, decimal=decimal), WEEKDAY_NAMES[language], strict=True
+        )
+    }
+
+
+class FakeDevice:
+    """Answer the requests of an adapter that has no specific profile."""
+
+    def __init__(self, rows: dict[str, str] | None = None, **ji: Any) -> None:
+        """Start with a readable, writable controller."""
+        self.rows = week() if rows is None else rows
+        self.categories: Any = CATEGORIES
+        self.controller = {
+            "6224": entity("RVS43.222/100", dataType=7),
+            "6225": entity("162", dataType=0),
+            "6226": entity("100", dataType=0),
+        }
+        self.ji = {
+            "name": "test",
+            "version": "test-build",
+            "MAC": "test",
+            "uptime": 0,
+            "bus": "BSB",
+            "busdest": 0,
+            "buswritable": 1,
+            **ji,
+        }
+        self.calls: list[str] = []
+        self.value_permission = True
+
+    def request(
+        self,
+        params: dict[str, str] | None = None,
+        *,
+        base_path: str = "/JQ",
+        data: dict[str, Any] | None = None,
+    ) -> Any:
+        """Serve one request from the current fake state."""
+        if base_path == "/JS":
+            assert data is not None
+            self.calls.append("/JS")
+            return {data["Parameter"]: {"status": 1}}
+        if base_path == "/JI":
+            self.calls.append("/JI")
+            return self.ji
+        if base_path == "/JK=ALL":
+            self.calls.append("/JK=ALL")
+            return self.categories
+        if base_path.startswith("/JC="):
+            self.calls.append(base_path)
+            return {
+                param: {
+                    "name": self.rows[param],
+                    "dataType": 9,
+                    "destination": 0,
+                    "readwrite": 0,
+                    "error": 0,
+                }
+                for param in base_path[4:].split(",")
+                if param in self.rows
+            }
+        assert params is not None
+        requested = params["Parameter"].split(",")
+        if requested == ["6224", "6225", "6226"]:
+            return self.controller
+        self.calls.append("/JQ")
+        extra = {"readwrite": 0} if self.value_permission else {}
+        return {param: entity(**extra) for param in requested}
+
+
+def client_for(device: FakeDevice, **config: Any) -> BSBLAN:
+    """Build a client whose transport is the fake device."""
+    client = BSBLAN(BSBLANConfig(host="example.com", **config))
+    client._request = AsyncMock(side_effect=device.request)
+    return client
 
 
 def test_default_profiles_cover_each_language_and_layout() -> None:
@@ -48,3 +149,128 @@ def test_category_without_integer_bounds_is_malformed(category: object) -> None:
     """Unreadable category bounds never count as absent evidence."""
     with pytest.raises(BSBLANMalformedResponseError):
         has_time_switch_category({"1": category}, 501)
+
+
+async def test_unknown_controller_uses_default() -> None:
+    """All three groups work without any configuration."""
+    device = FakeDevice()
+
+    groups = await client_for(device).discover_schedules()
+
+    assert [group.status for group in groups] == ["enabled"] * 3
+    assert {group.source for group in groups} == {"default"}
+    assert device.calls.count("/JK=ALL") == 1
+
+
+async def test_default_prefers_decimal() -> None:
+    """A matching decimal marker wins over a matching integer marker."""
+    device = FakeDevice({**week(), **week(decimal=True)})
+    client = client_for(device)
+
+    snapshots = [
+        await client.heating_schedule(circuit=1),
+        await client.heating_schedule(circuit=2),
+        await client.hot_water_schedule(),
+    ]
+
+    assert [snapshot.days[1].parameter_id for snapshot in snapshots] == [
+        "501.1",
+        "521.1",
+        "561.1",
+    ]
+
+
+async def test_missing_category_disables_only_that_group() -> None:
+    """Groups are enabled independently."""
+    device = FakeDevice()
+    device.categories = {k: v for k, v in CATEGORIES.items() if v["min"] != 521}
+
+    groups = await client_for(device).discover_schedules()
+
+    assert [group.enabled for group in groups] == [True, False, True]
+    assert groups[1].reason == "category_missing"
+
+
+async def test_mixed_languages_are_rejected() -> None:
+    """One week has to be named in a single language."""
+    rows = week("en")
+    rows["505"] = WEEKDAY_NAMES["de"][4]
+
+    groups = await client_for(FakeDevice(rows)).discover_schedules()
+
+    assert groups[0].status == "incompatible"
+
+
+async def test_unreadable_controller_fields_still_allow_default() -> None:
+    """The default does not depend on the controller identity."""
+    device = FakeDevice()
+    device.controller["6224"] = entity(None, error=7)
+
+    groups = await client_for(device).discover_schedules()
+
+    assert groups[0].source == "default"
+
+
+async def test_incomplete_identity_never_falls_back() -> None:
+    """A temporary identity gap could hide a matching specific profile."""
+    device = FakeDevice()
+    del device.controller["6225"]
+
+    groups = await client_for(device).discover_schedules()
+
+    assert groups[0].status == "retry"
+    assert "/JK=ALL" not in device.calls
+
+
+async def test_matching_specific_profile_never_falls_back() -> None:
+    """A known controller with an unexpected layout stays disabled."""
+    device = FakeDevice()
+    device.controller = {
+        "6224": entity("RVS21.831F/127", dataType=7),
+        "6225": entity("211", dataType=0),
+        "6226": entity("127", dataType=0),
+    }
+
+    groups = await client_for(device).discover_schedules()
+
+    assert not any(group.enabled for group in groups)
+    assert "/JK=ALL" not in device.calls
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"schedule_default": False},
+        {"schedule_profiles": ()},
+        {"schedule_table": "asserted"},
+    ],
+)
+async def test_default_is_off(config: dict[str, Any]) -> None:
+    """Each opt-out prevents the fallback."""
+    device = FakeDevice()
+
+    groups = await client_for(device, **config).discover_schedules()
+
+    assert not any(group.enabled for group in groups)
+    assert "/JK=ALL" not in device.calls
+
+
+@pytest.mark.parametrize("ji", [{"bus": "PPS"}, {"busdest": None}])
+async def test_unsupported_bus_sends_no_category_request(ji: dict[str, Any]) -> None:
+    """The default needs a BSB or LPB destination."""
+    device = FakeDevice(**ji)
+
+    groups = await client_for(device).discover_schedules()
+
+    assert not any(group.enabled for group in groups)
+    assert "/JK=ALL" not in device.calls
+
+
+@pytest.mark.parametrize("categories", [[], {"1": {"min": 501}}])
+async def test_malformed_category_response_raises(categories: Any) -> None:
+    """Unreadable category data propagates unchanged."""
+    device = FakeDevice()
+    device.categories = categories
+
+    with pytest.raises(BSBLANMalformedResponseError):
+        await client_for(device).discover_schedules()

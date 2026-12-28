@@ -610,7 +610,7 @@ async def test_unverified_installation_never_probes_schedule_ids(
     device_change: dict[str, Any], controller_change: dict[str, str]
 ) -> None:
     """Table-based profiles still require the evidenced bus/controller scope."""
-    client = BSBLAN(BSBLANConfig(host="example.com"))
+    client = BSBLAN(BSBLANConfig(host="example.com", schedule_default=False))
     client._request = AsyncMock(
         side_effect=[device(**device_change), controller(**controller_change)]
     )
