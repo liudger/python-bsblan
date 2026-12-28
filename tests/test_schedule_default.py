@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
+import aiohttp
 import pytest
 
 from bsblan import (
     BSBLAN,
     BSBLANConfig,
+    BSBLANConnectionError,
     BSBLANError,
     BSBLANScheduleProbeError,
     DaySchedule,
@@ -76,6 +78,8 @@ class FakeDevice:
         self.calls: list[str] = []
         self.value_permission = True
         self.structure_permission = True
+        self.broken: dict[str, dict[str, Any]] = {}
+        self.values: dict[str, str] = {}
 
     def request(
         self,
@@ -108,6 +112,7 @@ class FakeDevice:
                         if self.structure_permission or "," not in base_path
                         else {}
                     ),
+                    **self.broken.get(param, {}),
                 }
                 for param in base_path[4:].split(",")
                 if param in self.rows
@@ -118,7 +123,10 @@ class FakeDevice:
             return self.controller
         self.calls.append("/JQ")
         extra = {"readwrite": 0} if self.value_permission else {}
-        return {param: entity(**extra) for param in requested}
+        return {
+            param: entity(self.values.get(param, "06:00-08:00"), **extra)
+            for param in requested
+        }
 
 
 def client_for(device: FakeDevice, **config: Any) -> BSBLAN:
@@ -389,3 +397,98 @@ async def test_contradicting_row_revokes_cached_default() -> None:
         await client.heating_schedule()
 
     assert "/JI" in device.calls
+
+
+@pytest.mark.parametrize("field", ["6224", "6225", "6226"])
+async def test_identity_without_data_type_never_falls_back(field: str) -> None:
+    """A truncated identity row could hide a matching specific profile."""
+    device = FakeDevice()
+    del device.controller[field]["dataType"]
+
+    groups = await client_for(device).discover_schedules()
+
+    assert groups[0].status == "retry"
+    assert "/JK=ALL" not in device.calls
+
+
+@pytest.mark.parametrize(
+    "broken", [{"error": 1}, {"destination": None}, {"dataType": None}]
+)
+async def test_inconclusive_decimal_marker_blocks_integer_write(
+    broken: dict[str, Any],
+) -> None:
+    """An unreadable preferred marker is not evidence for the integer layout."""
+    device = FakeDevice({**week(), **week(decimal=True)})
+    device.broken = {"501.1": broken}
+
+    with pytest.raises(BSBLANScheduleProbeError):
+        await client_for(device).set_heating_schedule(CHANGE)
+
+    assert "/JS" not in device.calls
+
+
+async def test_unparsable_value_disables_default_group() -> None:
+    """Programs the library cannot read back must not be writable."""
+    device = FakeDevice()
+    device.values = {"503": "not a schedule"}
+    client = client_for(device)
+
+    groups = await client.discover_schedules()
+    with pytest.raises(BSBLANError):
+        await client.set_heating_schedule(CHANGE)
+
+    assert groups[0].status == "incompatible"
+    assert groups[1].enabled
+    assert "/JS" not in device.calls
+
+
+def http_client(device: FakeDevice, status: int, **config: Any) -> BSBLAN:
+    """Use the real request path, answering /JK with an HTTP error."""
+    client = BSBLAN(BSBLANConfig(host="example.com", **config))
+
+    async def send(
+        _method: str,
+        base_path: str,
+        data: dict[str, Any] | None,
+        params: dict[str, str] | None,
+    ) -> Any:
+        if base_path == "/JK=ALL":
+            raise aiohttp.ClientResponseError(MagicMock(), (), status=status)
+        return device.request(params, base_path=base_path, data=data)
+
+    client._transport.request_with_retry = send  # type: ignore[method-assign]
+    return client
+
+
+async def test_missing_category_endpoint_keeps_manual_groups() -> None:
+    """An adapter without /JK only loses the default."""
+    manual = ScheduleMapping(
+        **dict(zip(WEEKDAYS, ids(501, decimal=False), strict=True))
+    )
+    client = http_client(
+        FakeDevice(), 404, schedule_mappings=ScheduleMappings(heating={1: manual})
+    )
+
+    groups = await client.discover_schedules()
+
+    assert groups[0].source == "manual"
+    assert [group.reason for group in groups[1:]] == ["category_unsupported"] * 2
+
+
+async def test_failing_category_request_still_raises() -> None:
+    """Server errors stay connection errors, not an unsupported layout."""
+    with pytest.raises(BSBLANConnectionError):
+        await http_client(FakeDevice(), 500).discover_schedules()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_custom_registry_keeps_default_unless_disabled(*, enabled: bool) -> None:
+    """A nonempty registry is not an allowlist."""
+    other = default_profiles("LPB", 99)[0]
+    client = client_for(
+        FakeDevice(), schedule_profiles=(other,), schedule_default=enabled
+    )
+
+    groups = await client.discover_schedules()
+
+    assert groups[0].enabled is enabled

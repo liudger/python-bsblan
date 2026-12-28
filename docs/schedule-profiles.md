@@ -47,8 +47,22 @@ program drives, so an installation that routes a program differently can have th
 wrong program changed. Decimal HC2 has not been observed on any device. BSB-LAN
 needs device-specific parameter definitions that include these IDs.
 
-Turn the default off with `schedule_default=False` (or `schedule_profiles=()`, or
-a `schedule_table` assertion). To use another layout, set `schedule_mappings`.
+**A custom `schedule_profiles` registry does not limit which installations can
+use schedules:** others still get the default. To allow only your own profiles,
+set `schedule_default=False`:
+
+```python
+config = BSBLANConfig(
+    host="YOUR_BSBLAN_IP",
+    schedule_profiles=my_profiles,
+    schedule_default=False,
+)
+```
+
+`schedule_profiles=()` and a `schedule_table` assertion also turn the default off.
+To use another layout, set `schedule_mappings`. The sections below that require an
+exact identity or an independently verified weekday assignment describe profiles,
+not the default. An adapter without `/JK` reports `category_unsupported`.
 
 Verified deployments can supply `BSBLANConfig.schedule_profiles`. Each immutable
 `ScheduleProfile` records an ID, an evidence reference, an exact

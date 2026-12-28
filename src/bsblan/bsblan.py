@@ -19,7 +19,7 @@ from ._schedule_profiles import ScheduleProfileResolver
 from ._schedules import ScheduleManager
 from ._temperature import TemperatureManager
 from ._thermostat import ThermostatWriter
-from ._transport import BSBLANTransport
+from ._transport import BSBLANTransport, is_not_found
 from ._validation import SectionValidator
 from ._version import VersionResolver
 from .constants import (
@@ -656,7 +656,9 @@ class BSBLAN:
             self.invalidate_schedule_profiles()
             raise BSBLANConnectionError(BSBLANConnectionError.message_timeout) from e
         except aiohttp.ClientError as e:
-            self.invalidate_schedule_profiles()
+            # A missing optional endpoint says nothing about schedule evidence.
+            if not (base_path == "/JK=ALL" and is_not_found(e)):
+                self.invalidate_schedule_profiles()
             raise BSBLANConnectionError(BSBLANConnectionError.message_error) from e
 
     def _validate_single_parameter(self, *params: Any, error_msg: str) -> None:

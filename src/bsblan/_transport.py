@@ -57,6 +57,14 @@ def _should_give_up_retry(error: Exception) -> bool:
     )
 
 
+def is_not_found(error: object) -> bool:
+    """Return whether an HTTP error says the endpoint does not exist."""
+    return (
+        isinstance(error, aiohttp.ClientResponseError)
+        and error.status == HTTP_NOT_FOUND
+    )
+
+
 class BSBLANTransport:
     """Handle HTTP transport for a BSB-LAN device.
 

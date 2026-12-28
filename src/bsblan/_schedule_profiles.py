@@ -14,7 +14,9 @@ from ._schedule_default import (
     has_time_switch_category,
 )
 from ._schedule_tables import TableKey, TableStatus, table_status
+from ._transport import is_not_found
 from .exceptions import (
+    BSBLANConnectionError,
     BSBLANInvalidParameterError,
     BSBLANMalformedResponseError,
     BSBLANScheduleMappingError,
@@ -26,7 +28,7 @@ from .schedule_profiles import (
     ScheduleCandidateProbe,
     ScheduleKind,
 )
-from .schedules import WEEKDAYS, ScheduleMapping
+from .schedules import WEEKDAYS, DaySchedule, ScheduleMapping
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -156,6 +158,16 @@ def _parameter_compatibility(
     return "enabled"
 
 
+def _programs_parse(mapping: ScheduleMapping, response: dict[str, Any]) -> bool:
+    """Require all seven values to be time programs the library understands."""
+    try:
+        for day in WEEKDAYS:
+            DaySchedule.from_bsblan_format(response[getattr(mapping, day)]["value"])
+    except ValueError:
+        return False
+    return True
+
+
 def _identity_field_status(
     response: dict[str, Any], param: str, expected: DataType
 ) -> Literal["valid", "retry", "unsupported"]:
@@ -165,9 +177,13 @@ def _identity_field_status(
     raw = _entity(response[param])
     if raw["error"] == 7:
         return "unsupported"
-    if raw["error"] or raw["value"] in {None, "", "---", "None"}:
+    if (
+        raw["error"]
+        or raw["value"] in {None, "", "---", "None"}
+        or raw.get("dataType") is None
+    ):
         return "retry"
-    if type(raw.get("dataType")) is not int or raw["dataType"] != expected:
+    if type(raw["dataType"]) is not int or raw["dataType"] != expected:
         return "unsupported"
     return "valid"
 
@@ -624,11 +640,22 @@ class ScheduleProfileResolver:
             (candidate, _marker_row_status(candidate, rows)) for candidate in candidates
         ]
         matches = [candidate for candidate, status in statuses if status == "match"]
-        selected = [
+        decimal = [
             candidate
             for candidate in matches
             if _is_decimal_parameter_id(candidate.parameter)
-        ] or matches
+        ]
+        unreadable = any(
+            status == "retry"
+            and _is_decimal_parameter_id(candidate.parameter)
+            and rows.get(
+                (candidate.parameter, candidate.table_signature[1]),
+                _MISSING_TABLE_ROW,
+            )
+            is not _MISSING_TABLE_ROW
+            for candidate, status in statuses
+        )
+        selected = decimal or ([] if unreadable else matches)
         incomplete = any(status == "retry" for _, status in statuses)
         if len(selected) > 1:
             return "unknown", "profile_ambiguous"
@@ -959,6 +986,7 @@ class ScheduleProfileResolver:
         decimal_matches: list[tuple[ScheduleProfile, ScheduleMapping]] = []
         integer_matches: list[tuple[ScheduleProfile, ScheduleMapping]] = []
         marker_incomplete = False
+        decimal_unreadable = False
         marker_states = []
         for profile, mapping, signature, marker, name in marker_candidates:
             status = table_status(marker_response, ((marker, name),), signature[1])
@@ -974,7 +1002,10 @@ class ScheduleProfileResolver:
                 bucket.append((profile, mapping))
             elif status == "retry":
                 marker_incomplete = True
-        selected = decimal_matches or integer_matches
+                decimal_unreadable |= (
+                    _is_decimal_parameter_id(marker) and marker in marker_response
+                )
+        selected = decimal_matches or ([] if decimal_unreadable else integer_matches)
         if not selected:
             return self._availability(
                 common,
@@ -1111,7 +1142,12 @@ class ScheduleProfileResolver:
         if candidates or reason != "profile_unknown" or not self._default:
             return candidates, "profile", reason
         if tables.categories is None:
-            tables.categories = await self._checked_request(base_path="/JK=ALL")
+            try:
+                tables.categories = await self._checked_request(base_path="/JK=ALL")
+            except BSBLANConnectionError as err:
+                if not is_not_found(err.__cause__):
+                    raise
+                return [], "default", "category_unsupported"
         if not has_time_switch_category(
             tables.categories, DEFAULT_BASE_IDS[(kind, circuit)]
         ):
@@ -1153,7 +1189,7 @@ class ScheduleProfileResolver:
         if not candidates:
             return self._availability(
                 common,
-                "incompatible" if missing_reason == "category_missing" else "unknown",
+                "incompatible" if missing_reason.startswith("category_") else "unknown",
                 missing_reason,
             )
 
@@ -1200,6 +1236,12 @@ class ScheduleProfileResolver:
                 )
 
         status = self.compatibility(mapping, response)
+        if (
+            source == "default"
+            and status == "enabled"
+            and not _programs_parse(mapping, response)
+        ):
+            status = "incompatible"
         availability = ScheduleAvailability(
             **common,
             status=status,
