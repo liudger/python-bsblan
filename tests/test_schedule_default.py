@@ -148,18 +148,30 @@ def test_weekday_markers_are_unique_across_languages() -> None:
 
 @pytest.mark.parametrize(
     ("low", "high", "found"),
-    [(501, 516, True), (501, 507, True), (501, 506, False), (500, 516, False)],
+    [
+        (501, 516, True),
+        (501, 507, True),
+        (501, 501.6, True),
+        (501, 501.5, False),
+        (500, 516, False),
+    ],
 )
 def test_category_must_start_at_base_and_cover_the_week(
-    low: int, high: int, *, found: bool
+    low: float, high: float, *, found: bool
 ) -> None:
-    """A category has to span all seven integer weekdays."""
-    response = {"1": {"name": "x", "min": low, "max": high}}
+    """A category starts at the base ID and can hold a decimal or integer week."""
+    response = {
+        "1": {"name": "x", "min": low, "max": high},
+        "2": {"name": "other", "min": 1301, "max": 1301.2},
+    }
 
     assert has_time_switch_category(response, 501) is found
 
 
-@pytest.mark.parametrize("category", [{"name": "x"}, {"min": 501, "max": "516"}, None])
+@pytest.mark.parametrize(
+    "category",
+    [{"name": "x"}, {"min": 501, "max": "516"}, {"min": True, "max": 516}, None],
+)
 def test_category_without_integer_bounds_is_malformed(category: object) -> None:
     """Unreadable category bounds never count as absent evidence."""
     with pytest.raises(BSBLANMalformedResponseError):

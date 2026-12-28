@@ -33,7 +33,7 @@ fails, is ambiguous or is incomplete never falls back.
 
 The default ignores controller, family and variant. It needs a BSB or LPB bus and
 enables each group only when `/JK=ALL` has a category starting at the base ID and
-covering the week, all seven `/JC` rows are TIMEPROG parameters for the
+large enough for a week, all seven `/JC` rows are TIMEPROG parameters for the
 destination, their names are Monday to Sunday in one BSB-LAN language, and all
 seven `/JQ` values are usable time programs. Decimal is tried first. Recognised
 day names are Czech, German, English, French, Hungarian, Italian, Polish and

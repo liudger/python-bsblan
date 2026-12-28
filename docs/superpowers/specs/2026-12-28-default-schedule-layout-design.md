@@ -33,7 +33,8 @@ The default ignores controller, family and variant. It needs a BSB or LPB bus an
 an integer destination. Each group is enabled on its own, only when:
 
 - `/JK=ALL` (once per discovery) has a time-switch category starting at the
-  group's base ID and covering all seven days; category names are not compared,
+  group's base ID and reaching at least base.6 (bounds may be decimal; `/JC`
+  checks each day); category names are not compared,
   because they are translated;
 - all seven `/JC` rows are error-free TIMEPROG parameters for the destination;
 - their names are Monday to Sunday, in order, in one BSB-LAN language;

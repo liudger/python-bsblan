@@ -115,13 +115,17 @@ def default_profiles(
 
 
 def has_time_switch_category(response: dict[str, Any], base: int) -> bool:
-    """Require a /JK category starting at the base ID and covering the week."""
+    """Require a /JK category that starts at the base ID and can hold a week.
+
+    Bounds may be decimal. The shortest week ends at base.6; /JC verifies that
+    every individual weekday row actually exists.
+    """
     found = False
     for category in response.values():
         if not isinstance(category, dict) or any(
-            type(category.get(bound)) is not int for bound in ("min", "max")
+            type(category.get(bound)) not in (int, float) for bound in ("min", "max")
         ):
             msg = "Invalid parameter category response"
             raise BSBLANMalformedResponseError(msg)
-        found |= category["min"] == base and category["max"] >= base + 6
+        found |= category["min"] == base and round(category["max"] - base, 1) >= 0.6
     return found
