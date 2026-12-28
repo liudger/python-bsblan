@@ -168,6 +168,33 @@ def _programs_parse(mapping: ScheduleMapping, response: dict[str, Any]) -> bool:
     return True
 
 
+def _select_markers(
+    candidates: list[
+        tuple[ScheduleProfile, ScheduleMapping, _TableSignatureKey, str, str]
+    ],
+    response: dict[str, Any],
+) -> tuple[list[tuple[ScheduleProfile, ScheduleMapping]], bool]:
+    """Return the preferred marker matches and whether any marker was unreadable.
+
+    A decimal row that was returned but cannot be read blocks the integer layout.
+    """
+    decimal: list[tuple[ScheduleProfile, ScheduleMapping]] = []
+    integer: list[tuple[ScheduleProfile, ScheduleMapping]] = []
+    incomplete = False
+    decimal_unreadable = False
+    for profile, mapping, signature, marker, name in candidates:
+        status = table_status(response, ((marker, name),), signature[1])
+        if status == "match":
+            bucket = decimal if _is_decimal_parameter_id(marker) else integer
+            bucket.append((profile, mapping))
+        elif status == "retry":
+            incomplete = True
+            decimal_unreadable |= (
+                _is_decimal_parameter_id(marker) and marker in response
+            )
+    return decimal or ([] if decimal_unreadable else integer), incomplete
+
+
 def _identity_field_status(
     response: dict[str, Any], param: str, expected: DataType
 ) -> Literal["valid", "retry", "unsupported"]:
@@ -983,29 +1010,13 @@ class ScheduleProfileResolver:
             tuple(marker for _, _, _, marker, _ in marker_candidates)
         )
         marker_response = await self._table_response(marker_ids, destination, tables)
-        decimal_matches: list[tuple[ScheduleProfile, ScheduleMapping]] = []
-        integer_matches: list[tuple[ScheduleProfile, ScheduleMapping]] = []
-        marker_incomplete = False
-        decimal_unreadable = False
-        marker_states = []
-        for profile, mapping, signature, marker, name in marker_candidates:
-            status = table_status(marker_response, ((marker, name),), signature[1])
-            marker_states.append(
-                _MarkerCandidateState(profile.id, signature, marker, name)
-            )
-            if status == "match":
-                bucket = (
-                    decimal_matches
-                    if _is_decimal_parameter_id(marker)
-                    else integer_matches
-                )
-                bucket.append((profile, mapping))
-            elif status == "retry":
-                marker_incomplete = True
-                decimal_unreadable |= (
-                    _is_decimal_parameter_id(marker) and marker in marker_response
-                )
-        selected = decimal_matches or ([] if decimal_unreadable else integer_matches)
+        selected, marker_incomplete = _select_markers(
+            marker_candidates, marker_response
+        )
+        marker_states = [
+            _MarkerCandidateState(profile.id, signature, marker, name)
+            for profile, _, signature, marker, name in marker_candidates
+        ]
         if not selected:
             return self._availability(
                 common,
@@ -1206,6 +1217,25 @@ class ScheduleProfileResolver:
         )
         if isinstance(selected, _ScheduleResolution):
             return selected
+        return await self._probe_values(
+            common, source, selected, marker_candidates, tables
+        )
+
+    async def _probe_values(
+        self,
+        common: dict[str, Any],
+        source: Literal["profile", "default"],
+        selected: tuple[
+            ScheduleProfile,
+            ScheduleMapping,
+            dict[str, Any] | None,
+            _TableSignatureKey | None,
+            tuple[_ProfileCandidateState, ...],
+        ],
+        marker_candidates: tuple[_MarkerCandidateState, ...],
+        tables: _TableProbeCache,
+    ) -> _ScheduleResolution:
+        """Read the selected week's values and bind them to their table proof."""
         profile, mapping, table_response, signature, candidate_states = selected
 
         structure = self._merge_latest_permissions(
@@ -1265,7 +1295,7 @@ class ScheduleProfileResolver:
                 signature,
                 candidate_states,
                 marker_candidates,
-                (kind, circuit),
+                (common["kind"], common["circuit"]),
             ),
         )
 
