@@ -71,9 +71,10 @@ JSON serialization and ordinary configuration deep copies.
 Groups without a manual override attempt automatic resolution only against the
 configured profile registry. Unknown profiles/layouts raise
 `BSBLANScheduleMappingError`; `schedule_profiles=()` explicitly disables automatic
-discovery and preserves a local no-I/O failure for unmapped groups. They never
-fall back to guessed
-integer IDs or prevent non-schedule climate monitoring. Invalid mapping
+discovery and preserves a local no-I/O failure for unmapped groups. Installations
+without a matching profile now use the
+[default layout](schedule-profiles.md#default-layout) unless
+`schedule_default=False`; schedules never affect non-schedule climate monitoring. Invalid mapping
 construction fails validation locally. Known PPS schedules remain unsupported.
 
 Automatic groups require exact installation identity and read-only compatibility

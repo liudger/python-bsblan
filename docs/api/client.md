@@ -56,9 +56,10 @@ Tuesday markers in one `/JC` request (decimal IDs before integer IDs), then
 verifies the selected profile's full seven-day `/JC` signature and `/JQ`
 compatibility before enabling schedule access. Observed firmware versions are
 provenance, not the selection key, when a complete table signature is declared.
-Decimal HC2 and other installations are not inferred.
-Unknown installations never receive guessed fallback IDs; `schedule_profiles=()`
-opts out.
+Installations without a matching profile use the
+[default layout](../schedule-profiles.md#default-layout), reported as
+`source="default"`. Disable it with `schedule_default=False`;
+`schedule_profiles=()` opts out of all automatic selection.
 
 `discover_schedules(refresh=False)` performs no writes and returns HC1, HC2 and
 DHW `ScheduleAvailability` outcomes independently. Manual overrides take precedence.
@@ -68,7 +69,7 @@ Use `refresh=True` for fresh discovery or synchronous
 to discover, so it can defer work until initial polling settles. Initialization
 never starts discovery, and the library does not impose a startup sleep.
 
-Automatic groups require exact identity and seven compatible TIMEPROG parameters;
+Profile groups require exact identity and seven compatible TIMEPROG parameters;
 unknown/incompatible groups need a repair/override, while incomplete probes need
 retries. Network/authentication/malformed exceptions propagate unchanged.
 Readers/setters use the same resolution lazily and raise
