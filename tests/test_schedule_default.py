@@ -7,13 +7,23 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bsblan import BSBLAN, BSBLANConfig
+from bsblan import (
+    BSBLAN,
+    BSBLANConfig,
+    BSBLANError,
+    BSBLANScheduleProbeError,
+    DaySchedule,
+    ScheduleMapping,
+    ScheduleMappings,
+    ScheduleUpdate,
+)
 from bsblan._schedule_default import (
     WEEKDAY_NAMES,
     default_profiles,
     has_time_switch_category,
 )
 from bsblan.exceptions import BSBLANMalformedResponseError
+from bsblan.schedules import WEEKDAYS
 from tests.test_schedule_profiles import entity
 
 GROUPS = {("heating", 1): 501, ("heating", 2): 521, ("hot_water", None): 561}
@@ -65,6 +75,7 @@ class FakeDevice:
         }
         self.calls: list[str] = []
         self.value_permission = True
+        self.structure_permission = True
 
     def request(
         self,
@@ -91,8 +102,12 @@ class FakeDevice:
                     "name": self.rows[param],
                     "dataType": 9,
                     "destination": 0,
-                    "readwrite": 0,
                     "error": 0,
+                    **(
+                        {"readwrite": 0}
+                        if self.structure_permission or "," not in base_path
+                        else {}
+                    ),
                 }
                 for param in base_path[4:].split(",")
                 if param in self.rows
@@ -274,3 +289,91 @@ async def test_malformed_category_response_raises(categories: Any) -> None:
 
     with pytest.raises(BSBLANMalformedResponseError):
         await client_for(device).discover_schedules()
+
+
+CHANGE = ScheduleUpdate(monday=DaySchedule.from_bsblan_format("07:00-09:00"))
+
+
+async def test_default_write_reprobes_before_writing() -> None:
+    """A write never relies on the cached default mapping."""
+    device = FakeDevice()
+    client = client_for(device)
+    await client.heating_schedule()
+    device.calls.clear()
+
+    await client.set_heating_schedule(CHANGE)
+
+    assert device.calls.index("/JK=ALL") < device.calls.index("/JS")
+    assert any(call.startswith("/JC=") for call in device.calls)
+    assert device.calls.count("/JS") == 1
+
+
+async def test_default_write_stops_on_changed_row() -> None:
+    """A renamed weekday blocks the write."""
+    device = FakeDevice()
+    client = client_for(device)
+    await client.heating_schedule()
+    device.rows["501"] = "Other"
+
+    with pytest.raises(BSBLANError):
+        await client.set_heating_schedule(CHANGE)
+
+    assert "/JS" not in device.calls
+
+
+def rename_after_first_full_probe(device: FakeDevice) -> None:
+    """Change Monday only for the later permission probe."""
+    original = device.request
+
+    def request(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("base_path") == "/JC=501":
+            device.rows["501"] = "Other"
+        return original(*args, **kwargs)
+
+    device.request = request  # type: ignore[method-assign]
+
+
+async def test_default_permission_fallback_validates_layout() -> None:
+    """A contradicting permission row is not accepted as permission."""
+    device = FakeDevice(buswritable=0)
+    device.value_permission = False
+    rename_after_first_full_probe(device)
+    client = client_for(device)
+    # Without JC flags on the full probe the setter must ask for them again.
+    device.structure_permission = False
+
+    with pytest.raises(BSBLANScheduleProbeError):
+        await client.set_heating_schedule(CHANGE)
+
+    assert "/JS" not in device.calls
+
+
+async def test_default_permission_fallback_allows_matching_row() -> None:
+    """A consistent permission row lets the write through."""
+    device = FakeDevice(buswritable=0)
+    device.value_permission = False
+    device.structure_permission = False
+
+    await client_for(device).set_heating_schedule(CHANGE)
+
+    assert "/JC=501" in device.calls
+    assert device.calls[-1] == "/JS"
+
+
+async def test_contradicting_row_revokes_cached_default() -> None:
+    """A permission probe for another group invalidates the cached default."""
+    device = FakeDevice(buswritable=0)
+    shared = ScheduleMapping(
+        **dict(zip(WEEKDAYS, ["501", *ids(521, decimal=False)[1:]], strict=True))
+    )
+    client = client_for(device, schedule_mappings=ScheduleMappings(heating={2: shared}))
+    await client.heating_schedule()
+    device.value_permission = False
+    device.rows["501"] = "Other"
+    await client.set_heating_schedule(CHANGE, circuit=2)
+    device.calls.clear()
+
+    with pytest.raises(BSBLANError):
+        await client.heating_schedule()
+
+    assert "/JI" in device.calls
