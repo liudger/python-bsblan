@@ -200,7 +200,7 @@ dev = [
     "ty==1.5.0",
     "prek==0.6.2",
     "pre-commit-hooks==6.0.0",
-    "pylint==4.1.4",
+    "pylint==4.2.1",
     "python-dotenv==1.2.5",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
