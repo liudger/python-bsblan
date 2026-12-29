@@ -27,4 +27,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
-        run: gh pr review "$PR_URL" --approve
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        # A dismissed approval (new commits) no longer counts, so approve again.
+        run: |
+          state=$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER/reviews" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]"
+              and .state != "COMMENTED") | .state' | tail -n 1)
+          if [ "$state" = "APPROVED" ]; then
+            echo "Already approved."
+            exit 0
+          fi
+          gh pr review "$PR_URL" --approve
