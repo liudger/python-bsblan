@@ -3,7 +3,7 @@ name: Auto-approve Renovate PRs
 
 # yamllint disable-line rule:truthy
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - synchronize

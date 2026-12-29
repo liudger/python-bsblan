@@ -3,7 +3,7 @@
   "schedule": ["before 2am"],
   "minimumReleaseAge": "3 days",
   "rebaseWhen": "behind-base-branch",
-  "dependencyDashboard": true,
+  "dependencyDashboard": {"enabled": true},
   "labels": ["dependencies", "no-stale"],
   "platformAutomerge": true,
   "lockFileMaintenance": {
