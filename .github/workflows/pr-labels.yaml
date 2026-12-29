@@ -19,13 +19,19 @@ jobs:
     name: Verify
     runs-on: ubuntu-latest
     steps:
+      # Labels are read from the API so fork pull requests work too.
       - name: 🏷 Verify PR has a valid label
-        # yamllint disable-line rule:line-length
-        uses: jesusvasquez333/verify-pr-label-action@657d111bbbe13e22bbd55870f1813c699bde1401 # v1.4.0
-        with:
-          pull-request-number: "${{ github.event.pull_request.number }}"
-          github-token: "${{ secrets.GITHUB_TOKEN }}"
-          valid-labels: >-
-            breaking-change, bugfix, documentation, enhancement,
-            refactor, performance, new-feature, maintenance, ci, dependencies
-          disable-reviews: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          VALID_LABELS: >-
+            breaking-change|bugfix|documentation|enhancement|refactor|
+            performance|new-feature|maintenance|ci|dependencies
+        run: |
+          labels=$(gh api "repos/$REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
+          pattern=${VALID_LABELS// /}
+          if ! grep -qxE "$pattern" <<<"$labels"; then
+            echo "::error::Add one of these labels: ${pattern//|/, }"
+            exit 1
+          fi
