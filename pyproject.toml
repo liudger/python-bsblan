@@ -208,7 +208,6 @@ dev = [
     "pytest-xdist>=3.8.0",
     "pyupgrade==3.22.0",
     "ruff==0.17.6",
-    "safety==3.8.1",
     "vulture==2.16",
     "yamllint==1.38.0",
     "zeroconf>=0.148.0",
@@ -217,3 +216,7 @@ docs = [
     "mkdocs-material>=9.6",
     "mkdocstrings[python]>=0.29",
 ]
+
+[tool.uv]
+# Same cooldown as Renovate, also for CI and manual installs.
+exclude-newer = "3 days"

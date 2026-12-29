@@ -1,0 +1,36 @@
+---
+name: Dependency Audit
+
+# yamllint disable-line rule:truthy
+on:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - .github/workflows/audit.yaml
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+  # New advisories appear without any change to the repository.
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: uv audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: ⤵️ Check out code from GitHub
+        # yamllint disable-line rule:line-length
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: 🏗 Set up uv
+        # yamllint disable-line rule:line-length
+        uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+      - name: 🔍 Audit resolved dependencies
+        run: uv audit
