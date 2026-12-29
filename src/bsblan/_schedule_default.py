@@ -114,11 +114,14 @@ def default_profiles(
     return tuple(profiles)
 
 
-def has_time_switch_category(response: dict[str, Any], base: int) -> bool:
+def has_time_switch_category(
+    response: dict[str, Any], base: int, destination: int
+) -> bool:
     """Require a /JK category that starts at the base ID and can hold a week.
 
     Bounds may be decimal. The shortest week ends at base.6; /JC verifies that
-    every individual weekday row actually exists.
+    every individual weekday row actually exists. LPB listings include other
+    devices, so a category without this destination's dev_id does not count.
     """
     found = False
     for category in response.values():
@@ -127,5 +130,9 @@ def has_time_switch_category(response: dict[str, Any], base: int) -> bool:
         ):
             msg = "Invalid parameter category response"
             raise BSBLANMalformedResponseError(msg)
-        found |= category["min"] == base and round(category["max"] - base, 1) >= 0.6
+        found |= (
+            category.get("dev_id") == destination
+            and category["min"] == base
+            and round(category["max"] - base, 1) >= 0.6
+        )
     return found

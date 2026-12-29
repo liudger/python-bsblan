@@ -26,8 +26,9 @@ profile is implied by these instructions.
 
 The `source`, `mapping_source`, and `day_assignment` snapshot fields are removed:
 values remain device-response observations. Weekday assignment comes from an
-explicit caller-configured mapping or an independently evidenced profile, never
-from interpreting response names or values. `discover_schedules()` separately
+explicit caller-configured mapping or an independently evidenced profile. The one
+exception is the assumed [default layout](schedule-profiles.md#default-layout),
+which also relies on weekday names in the parameter structure. `discover_schedules()` separately
 reports mapping source, profile ID and repair/retry advice; snapshots retain the
 same shared shape. See [evidence-backed profiles](schedule-profiles.md).
 
@@ -68,19 +69,19 @@ aliases. Canonical JSON keys `"1"`/`"2"` normalize to integers; ambiguous or
 unsupported keys are rejected. The collection remains immutable and supports
 JSON serialization and ordinary configuration deep copies.
 
-Groups without a manual override attempt automatic resolution only against the
-configured profile registry. Unknown profiles/layouts raise
-`BSBLANScheduleMappingError`; `schedule_profiles=()` explicitly disables automatic
-discovery and preserves a local no-I/O failure for unmapped groups. Installations
-without a matching profile now use the
-[default layout](schedule-profiles.md#default-layout) unless
-`schedule_default=False`; schedules never affect non-schedule climate monitoring.
-This also applies with a custom `schedule_profiles` registry: it is not an
-allowlist unless you set `schedule_default=False`. The exact-identity rules below
-describe profiles, not the default. Invalid mapping
+Groups without a manual override first try the configured profile registry. When
+no profile matches the installation, they try the
+[default layout](schedule-profiles.md#default-layout). This also applies with a
+custom `schedule_profiles` registry, which is not an allowlist on its own.
+
+`schedule_default=False`, `schedule_profiles=()` or a `schedule_table` assertion
+turns the default off. Unmapped groups without a matching profile or default
+raise `BSBLANScheduleMappingError`; with `schedule_profiles=()` that failure is
+local, without I/O. Schedules never affect non-schedule climate monitoring. The
+exact-identity rules below describe profiles, not the default. Invalid mapping
 construction fails validation locally. Known PPS schedules remain unsupported.
 
-Automatic groups require exact installation identity and read-only compatibility
+Profile groups require exact installation identity and read-only compatibility
 probes. Missing/inactive data and transient device errors must be retried, not
 reported as wrong mappings: `discover_schedules()` returns `retry` status, while
 readers/setters raise `BSBLANScheduleProbeError`. Connection/authentication/

@@ -248,9 +248,10 @@ async with BSBLAN(config) as client:
 
 `hot_water_schedule()` and `heating_schedule(circuit=1)` return the same immutable
 `ScheduleSnapshot` type. Their setters accept a shared `ScheduleUpdate`. Reads
-and writes use **one independently confirmed mapping per target and group**:
-either an explicit manual override or an evidence-backed profile selected and
-probed by the library. There is no per-call mapping override.
+and writes use **one mapping per target and group**: an explicit manual override,
+an evidence-backed profile selected and probed by the library, or the assumed
+[default layout](schedule-profiles.md#default-layout) when no profile matches.
+There is no per-call mapping override.
 
 Use `await client.discover_schedules()` for independent HC1, HC2 and DHW
 availability, repair/manual-override reasons and retry advice. Successful mappings
