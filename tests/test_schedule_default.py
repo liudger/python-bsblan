@@ -30,7 +30,12 @@ from tests.test_schedule_profiles import entity
 
 GROUPS = {("heating", 1): 501, ("heating", 2): 521, ("hot_water", None): 561}
 CATEGORIES = {
-    str(number): {"name": f"program {number}", "min": base, "max": base + 15}
+    str(number): {
+        "name": f"program {number}",
+        "min": base,
+        "max": base + 15,
+        "dev_id": 0,
+    }
     for number, base in enumerate((501, 521, 561), start=1)
 }
 
@@ -169,11 +174,11 @@ def test_category_must_start_at_base_and_cover_the_week(
 ) -> None:
     """A category starts at the base ID and can hold a decimal or integer week."""
     response = {
-        "1": {"name": "x", "min": low, "max": high},
-        "2": {"name": "other", "min": 1301, "max": 1301.2},
+        "1": {"name": "x", "min": low, "max": high, "dev_id": 0},
+        "2": {"name": "other", "min": 1301, "max": 1301.2, "dev_id": 0},
     }
 
-    assert has_time_switch_category(response, 501) is found
+    assert has_time_switch_category(response, 501, 0) is found
 
 
 @pytest.mark.parametrize(
@@ -183,7 +188,7 @@ def test_category_must_start_at_base_and_cover_the_week(
 def test_category_without_integer_bounds_is_malformed(category: object) -> None:
     """Unreadable category bounds never count as absent evidence."""
     with pytest.raises(BSBLANMalformedResponseError):
-        has_time_switch_category({"1": category}, 501)
+        has_time_switch_category({"1": category}, 501, 0)
 
 
 async def test_unknown_controller_uses_default() -> None:
@@ -498,3 +503,33 @@ async def test_custom_registry_keeps_default_unless_disabled(*, enabled: bool) -
     groups = await client.discover_schedules()
 
     assert groups[0].enabled is enabled
+
+
+@pytest.mark.parametrize("dev_id", [6, None])
+async def test_category_of_another_destination_is_ignored(
+    dev_id: int | None,
+) -> None:
+    """An LPB listing must not borrow another device's time-switch program."""
+    device = FakeDevice()
+    device.categories = {
+        key: {**category, "dev_id": dev_id}
+        if dev_id is not None
+        else {k: v for k, v in category.items() if k != "dev_id"}
+        for key, category in CATEGORIES.items()
+    }
+
+    groups = await client_for(device).discover_schedules()
+
+    assert [group.reason for group in groups] == ["category_missing"] * 3
+
+
+async def test_missing_category_endpoint_is_asked_once() -> None:
+    """The unsupported answer is reused for the other groups."""
+    client = http_client(FakeDevice(), 404)
+    send = AsyncMock(side_effect=client._transport.request_with_retry)
+    client._transport.request_with_retry = send  # type: ignore[method-assign]
+
+    groups = await client.discover_schedules()
+
+    assert [group.reason for group in groups] == ["category_unsupported"] * 3
+    assert [call.args[1] for call in send.await_args_list].count("/JK=ALL") == 1

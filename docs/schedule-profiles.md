@@ -32,7 +32,8 @@ fails, is ambiguous or is incomplete never falls back.
 | DHW   | 561-567     | 561, 561.1-561.6     | 561                |
 
 The default ignores controller, family and variant. It needs a BSB or LPB bus and
-enables each group only when `/JK=ALL` has a category starting at the base ID and
+enables each group only when `/JK=ALL` has a category for that destination
+(`dev_id`), starting at the base ID and
 large enough for a week, all seven `/JC` rows are TIMEPROG parameters for the
 destination, their names are Monday to Sunday in one BSB-LAN language, and all
 seven `/JQ` values are usable time programs. Decimal is tried first. Recognised
@@ -41,6 +42,10 @@ Russian; BSB-LAN languages without their own names show German or English.
 
 Such groups report `source="default"`. Reads and writes are enabled, with the
 same fresh probes and permission checks as profile mappings.
+
+On LPB systems with several devices, BSB-LAN's category listing may not carry
+the target's own `dev_id` (for example with identical controllers); the default
+then stays off and you need `schedule_mappings`.
 
 **Limitations:** names and categories do not prove which physical function a
 program drives, so an installation that routes a program differently can have the
@@ -168,7 +173,8 @@ signature fails, discovery does not fall back to another candidate.
 
 Profiles without a declared layout still require an independently verified
 `BSBLANConfig.schedule_table` assertion; otherwise they return `table_unknown`
-without network probes. An explicit incompatible table assertion is never silently
+without network probes, unless the default is on (it is by default): then
+identity is read and non-matching installations are probed for the default. An explicit incompatible table assertion is never silently
 overridden by automatic selection. Declared layouts are checked even when an
 explicit matching assertion exists.
 
@@ -212,9 +218,9 @@ async with BSBLAN(config) as client:
 reuses previously validated automatic groups. For uncached groups, it reads
 identity once. When multiple wildcard candidates match one group, it performs
 one marker `/JC` probe for Tuesday IDs (decimal before integer), then validates
-only the selected profile's full seven-day `/JC` layout and `/JQ` values. It
-never writes, scans possible IDs, resets a program, or reads unrelated
-parameters.
+only the selected profile's full seven-day `/JC` layout and `/JQ` values. For
+the default it also reads `/JK=ALL` once per discovery and probes the fixed
+default IDs. Discovery never writes, scans other IDs or resets a program.
 Groups absent from a matching profile remain disabled.
 Manual groups are reported enabled without fetching or probing their mappings.
 Known PPS metadata disables all schedule groups, including manual overrides.
@@ -337,15 +343,20 @@ and writes, including Tuesday `561.1` and Sunday `561.6`; they do not fall back 
 
 | Status         | Meaning                                                       | Consumer action                                  |
 | -------------- | ------------------------------------------------------------- | ------------------------------------------------ |
-| `enabled`      | Manual override or uniquely matched, compatible profile       | Enable that group                                |
+| `enabled`      | Manual override, compatible profile or default layout         | Enable that group                                |
 | `unknown`      | Missing evidence/profile, ambiguity or unsupported identity   | Disable; offer repair/manual override            |
-| `incompatible` | Complete probe proves a wrong type or unsupported parameter 7 | Disable; offer repair/manual override            |
+| `incompatible` | Wrong type or layout, unsupported ID, or a default check fails | Disable; offer repair/manual override            |
 | `retry`        | Missing/inactive values or possibly transient device errors   | Keep pending; retry, **no wrong-mapping repair** |
 
 `ScheduleAvailability` exposes `enabled`, `repair_required`, `retry_required`,
-`reason`, `source` (`manual`/`profile`) and `profile_id`. Availability is not proof
+`reason`, `source` (`manual`/`profile`/`default`) and `profile_id`. Availability is not proof
 that all intervals can be edited, the parameter permits writes, or a later write
 succeeded.
+
+Default-specific `incompatible` reasons are `category_missing` (no time-switch
+category for this destination), `category_unsupported` (the adapter has no `/JK`),
+`table_incompatible` (names, type or destination differ) and
+`probe_incompatible` (a value is not a usable time program).
 
 ### Parameter permissions versus gateway defaults
 

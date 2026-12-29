@@ -32,7 +32,8 @@ or is incomplete never falls back to the default.
 The default ignores controller, family and variant. It needs a BSB or LPB bus and
 an integer destination. Each group is enabled on its own, only when:
 
-- `/JK=ALL` (once per discovery) has a time-switch category starting at the
+- `/JK=ALL` (once per discovery) has a time-switch category for the destination
+  (`dev_id`) starting at the
   group's base ID and reaching at least base.6 (bounds may be decimal; `/JC`
   checks each day); category names are not compared,
   because they are translated;

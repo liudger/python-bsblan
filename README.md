@@ -52,9 +52,10 @@ For more examples, including hot water control, multi-circuit support, and
 authentication setup, see the [Getting Started][docs-getting-started] guide.
 The [structured schedules guide](docs/getting-started.md#structured-schedules)
 describes the shared read/write API and the separate read-only
-`examples/read_schedules.py` tool. Schedules require independently confirmed
-weekday mappings, supplied as manual overrides or evidence-backed profiles with
-read-only compatibility probes. `discover_schedules()` exposes per-group
+`examples/read_schedules.py` tool. Schedules use, per group, a manual override,
+an evidence-backed profile or, when no profile matches the installation, an
+assumed default layout. Profiles and the default are checked with read-only
+probes. `discover_schedules()` exposes per-group
 availability and repair/retry advice. Validated mappings are reused for fresh
 reads, and HA can defer discovery until startup traffic settles. Built-in RVS21
 profiles cover the exact `RVS21.831F/127` family 211/variant 127 BSB destination
@@ -66,8 +67,8 @@ and `/JQ` compatibility before enabling reads/writes. Firmware versions in the
 evidence are provenance, not selectors for these profiles. Other installations
 use the [default layout](docs/schedule-profiles.md#default-layout) (501/521/561,
 integer or decimal) when its checks pass; this is an assumption about what each
-program controls. Disable it with `schedule_default=False`, or set your own
-`schedule_mappings`. `probe_schedule_candidate("rvs21_211_127_dhw_decimal")`
+program controls. `schedule_default=False` disables the default for all groups;
+`schedule_mappings` overrides only the groups you supply. `probe_schedule_candidate("rvs21_211_127_dhw_decimal")`
 remains a read-only diagnostic for other candidate DHW installations; it does not
 enable a group. See [schedule profiles](docs/schedule-profiles.md) and the
 [breaking API migration guide](docs/schedule-migration.md)

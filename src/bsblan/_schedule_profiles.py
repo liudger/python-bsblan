@@ -78,6 +78,7 @@ class _TableProbeCache:
         dataclass_field(default_factory=set)
     )
     categories: dict[str, Any] | None = None
+    categories_unsupported: bool = False
 
 
 @dataclass(frozen=True)
@@ -1152,15 +1153,19 @@ class ScheduleProfileResolver:
         candidates, reason = self._matching_candidates(kind, circuit, identity)
         if candidates or reason != "profile_unknown" or not self._default:
             return candidates, "profile", reason
-        if tables.categories is None:
+        if tables.categories is None and not tables.categories_unsupported:
             try:
                 tables.categories = await self._checked_request(base_path="/JK=ALL")
             except BSBLANConnectionError as err:
                 if not is_not_found(err.__cause__):
                     raise
-                return [], "default", "category_unsupported"
+                tables.categories_unsupported = True
+        if tables.categories is None:
+            return [], "default", "category_unsupported"
         if not has_time_switch_category(
-            tables.categories, DEFAULT_BASE_IDS[(kind, circuit)]
+            tables.categories,
+            DEFAULT_BASE_IDS[(kind, circuit)],
+            identity["destination"],
         ):
             return [], "default", "category_missing"
         candidates = [
