@@ -60,7 +60,7 @@
 - [ ] The code change is tested and works locally.
 - [ ] Local tests pass. **Your PR cannot be merged unless tests pass**
 - [ ] There is no commented out code in this PR.
-- [ ] The code has been formatted using Black (`black --fast homeassistant tests`)
+- [ ] Quality checks pass (`uv run prek run --all-files`).
 - [ ] Tests have been added to verify that the new code works.
 
 If user exposed functionality or configuration variables are added/changed:
