@@ -14,41 +14,49 @@ Prioritize findings over summaries and order findings by severity.
 Use this output format:
 
 1. Findings
+
 - Severity (`high`, `medium`, `low`), location, and impact.
 - Include precise file references and actionable fixes.
 
 2. Open Questions / Assumptions
+
 - Unknowns that block confidence in the review.
 
 3. Change Summary
+
 - Brief recap only after findings.
 
 Reference these standards while reviewing:
+
 - [CONTRIBUTING](../CONTRIBUTING.md)
 - [Copilot instructions](../copilot-instructions.md)
 
 ## Review Checks
 
 ### Code Quality
+
 - [ ] Type hints on all functions
 - [ ] Docstrings on public methods
 - [ ] Line length under 88 characters
 - [ ] Consistent parameter naming (snake_case)
 
 ### Testing
+
 - [ ] Tests added for new functionality
 - [ ] Total coverage remains 95%+
 - [ ] Patch coverage for changed code is 100%
 
 ### Patterns
+
 - [ ] Response models use `pydantic` `BaseModel`
 - [ ] Set-parameter models use `@dataclass`
 - [ ] Uses `aiohttp` for async HTTP
 - [ ] Follows existing parameter naming conventions
 - [ ] Error handling uses custom exceptions (`BSBLANError`,
-	  `BSBLANConnectionError`)
+      `BSBLANConnectionError`)
 
 ### Prek
+
 - [ ] Ruff passes (linting + formatting)
 - [ ] ty passes (type checking)
 - [ ] Pylint passes (code analysis)

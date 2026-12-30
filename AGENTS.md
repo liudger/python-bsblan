@@ -16,7 +16,6 @@ This file is the canonical AI agent guide for this repository.
 Setup commands:
 
 ```bash
-npm install
 make setup
 ```
 

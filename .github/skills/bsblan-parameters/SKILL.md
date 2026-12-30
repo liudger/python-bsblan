@@ -56,6 +56,7 @@ The raw API response shows the exact structure you need to model:
 ```
 
 Use this output to determine:
+
 - **Field type**: `float`, `int`, or `str` based on the `value` format
 - **Unit**: The `unit` field (e.g., `°C`, `%`, `-`)
 - **Description**: The `name` field for docstrings
@@ -126,11 +127,11 @@ Parameters are organized by update frequency:
 
 Hot water parameters use granular lazy loading. When adding a new hot water param, add it to the appropriate group in `constants.py`:
 
-| Group                | Constant                      | Method                 |
-| -------------------- | ----------------------------- | ---------------------- |
-| Essential (5 params) | `HOT_WATER_ESSENTIAL_PARAMS`  | `hot_water_state()`    |
-| Config (16 params)   | `HOT_WATER_CONFIG_PARAMS`     | `hot_water_config()`   |
-| Schedule (8 params)  | `HOT_WATER_SCHEDULE_PARAMS`   | `hot_water_schedule()` |
+| Group                | Constant                     | Method                 |
+| -------------------- | ---------------------------- | ---------------------- |
+| Essential (5 params) | `HOT_WATER_ESSENTIAL_PARAMS` | `hot_water_state()`    |
+| Config (16 params)   | `HOT_WATER_CONFIG_PARAMS`    | `hot_water_config()`   |
+| Schedule (8 params)  | `HOT_WATER_SCHEDULE_PARAMS`  | `hot_water_schedule()` |
 
 ```python
 # In constants.py - add to appropriate group set:

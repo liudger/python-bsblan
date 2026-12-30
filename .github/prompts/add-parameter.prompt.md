@@ -25,6 +25,7 @@ Add a new parameter to the python-bsblan library following the established patte
 ## Validation
 
 After changes, run:
+
 ```bash
 uv run prek run --all-files
 ```

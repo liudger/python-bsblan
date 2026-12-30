@@ -21,7 +21,7 @@ coverage: ## Run tests with coverage report
 	uv run pytest --cov=src/bsblan --cov-report=term-missing
 
 docs: ## Build documentation
-	uv run mkdocs build --strict
+	uv run --group docs mkdocs build --strict
 
 docs-serve: ## Serve documentation locally
-	uv run mkdocs serve
+	uv run --group docs mkdocs serve

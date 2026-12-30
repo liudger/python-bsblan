@@ -115,7 +115,7 @@ This is an active open-source project. We are always open to people who want to
 use the code or contribute to it.
 
 We've set up a separate document for our
-[contribution guidelines](CONTRIBUTING.md).
+[contribution guidelines](.github/CONTRIBUTING.md).
 
 Thank you for being involved! :heart_eyes:
 
@@ -133,7 +133,6 @@ You need at least:
 To install all packages, including all development requirements:
 
 ```bash
-npm install
 make setup
 ```
 
