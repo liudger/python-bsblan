@@ -25,11 +25,11 @@ Selection order per group: manual `schedule_mappings`, then a specific profile
 matching the device identity, then the default. A matching specific profile that
 fails, is ambiguous or is incomplete never falls back.
 
-| Group | Integer IDs | Decimal IDs          | Category starts at |
-| ----- | ----------- | -------------------- | ------------------ |
-| HC1   | 501-507     | 501, 501.1-501.6     | 501                |
-| HC2   | 521-527     | 521, 521.1-521.6     | 521                |
-| DHW   | 561-567     | 561, 561.1-561.6     | 561                |
+| Group | Integer IDs | Decimal IDs      | Category starts at |
+| ----- | ----------- | ---------------- | ------------------ |
+| HC1   | 501-507     | 501, 501.1-501.6 | 501                |
+| HC2   | 521-527     | 521, 521.1-521.6 | 521                |
+| DHW   | 561-567     | 561, 561.1-561.6 | 561                |
 
 The default ignores controller, family and variant. It needs a BSB or LPB bus and
 enables each group only when `/JK=ALL` has a category for that destination
@@ -143,15 +143,15 @@ An automatic profile matches bus/destination/controller/family/variant/table exa
 `firmware_version` is `None`, it is an explicit wildcard gated by a complete
 `table_parameters` signature.
 
-| Identity field     | Source                                                             |
-| ------------------ | ------------------------------------------------------------------ |
+| Identity field     | Source                                                                  |
+| ------------------ | ----------------------------------------------------------------------- |
 | `firmware_version` | Fresh `/JI` adapter version (exact when declared, wildcard when `None`) |
-| `bus`              | Fresh `/JI`, explicitly `BSB` or `LPB`                             |
-| `destination`      | Fresh `/JI` `busdest`                                              |
-| `controller`       | Raw parameter `6224`, error-free STRING (7)                        |
-| `family`           | Raw parameter `6225`, error-free PLAIN_NUMBER (0), integer         |
-| `variant`          | Raw parameter `6226`, error-free PLAIN_NUMBER (0), integer         |
-| `table`            | Source-backed layout match, or explicit `schedule_table` assertion |
+| `bus`              | Fresh `/JI`, explicitly `BSB` or `LPB`                                  |
+| `destination`      | Fresh `/JI` `busdest`                                                   |
+| `controller`       | Raw parameter `6224`, error-free STRING (7)                             |
+| `family`           | Raw parameter `6225`, error-free PLAIN_NUMBER (0), integer              |
+| `variant`          | Raw parameter `6226`, error-free PLAIN_NUMBER (0), integer              |
+| `table`            | Source-backed layout match, or explicit `schedule_table` assertion      |
 
 The raw `/JI` `busdest` must be an integer: booleans, floating-point values and
 numeric strings are rejected before device-model coercion can turn them into a
@@ -341,12 +341,12 @@ and writes, including Tuesday `561.1` and Sunday `561.6`; they do not fall back 
 
 ## Home Assistant: repairs versus retries
 
-| Status         | Meaning                                                       | Consumer action                                  |
-| -------------- | ------------------------------------------------------------- | ------------------------------------------------ |
-| `enabled`      | Manual override, compatible profile or default layout         | Enable that group                                |
-| `unknown`      | Missing evidence/profile, ambiguity or unsupported identity   | Disable; offer repair/manual override            |
+| Status         | Meaning                                                        | Consumer action                                  |
+| -------------- | -------------------------------------------------------------- | ------------------------------------------------ |
+| `enabled`      | Manual override, compatible profile or default layout          | Enable that group                                |
+| `unknown`      | Missing evidence/profile, ambiguity or unsupported identity    | Disable; offer repair/manual override            |
 | `incompatible` | Wrong type or layout, unsupported ID, or a default check fails | Disable; offer repair/manual override            |
-| `retry`        | Missing/inactive values or possibly transient device errors   | Keep pending; retry, **no wrong-mapping repair** |
+| `retry`        | Missing/inactive values or possibly transient device errors    | Keep pending; retry, **no wrong-mapping repair** |
 
 `ScheduleAvailability` exposes `enabled`, `repair_required`, `retry_required`,
 `reason`, `source` (`manual`/`profile`/`default`) and `profile_id`. Availability is not proof

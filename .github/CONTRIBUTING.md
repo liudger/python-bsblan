@@ -24,7 +24,7 @@ JSON, Markdown, and YAML files).
 
 ### Prerequisites
 
-- **Python 3.12+**
+- **Python 3.13+**
 - **uv** — install via `pip install uv` or see [uv docs](https://docs.astral.sh/uv/getting-started/installation/)
 - **Node.js** (LTS) — required for the Prettier pre-commit hook
 
@@ -46,7 +46,7 @@ This runs `uv sync --dev` (Python deps), `npm ci` (Prettier), and
 
 All contributions must follow these requirements:
 
-- **Python 3.12+** — use modern Python features and type hints on all functions
+- **Python 3.13+** — use modern Python features and type hints on all functions
 - **Line length** — maximum 88 characters (enforced by Ruff)
 - **Linting** — code must pass Ruff, ty, and Pylint checks
 - **Formatting** — code is formatted with Ruff (based on Black style)

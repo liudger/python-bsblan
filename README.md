@@ -115,7 +115,7 @@ This is an active open-source project. We are always open to people who want to
 use the code or contribute to it.
 
 We've set up a separate document for our
-[contribution guidelines](CONTRIBUTING.md).
+[contribution guidelines](.github/CONTRIBUTING.md).
 
 Thank you for being involved! :heart_eyes:
 
@@ -126,14 +126,13 @@ But also relies on the use of NodeJS for certain checks during development.
 
 You need at least:
 
-- Python 3.12+
+- Python 3.13+
 - [uv][uv-install]
 - NodeJS 22.14.0+ (including NPM)
 
 To install all packages, including all development requirements:
 
 ```bash
-npm install
 make setup
 ```
 

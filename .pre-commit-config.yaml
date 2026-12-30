@@ -62,7 +62,7 @@ repos:
         entry: uv run check-toml
       - id: check-xml
         name: ✅ Check XML files
-        entry: check-xml
+        entry: uv run check-xml
         language: system
         types: [xml]
       - id: check-yaml
@@ -105,9 +105,16 @@ repos:
       - id: prettier
         name: 💄 Ensuring files are prettier
         language: system
-        types: [yaml, json, markdown]
-        entry: npm run prettier
-        pass_filenames: false
+        types_or: [yaml, json, markdown]
+        exclude: >-
+          (?x)^(
+            openspec/|
+            docs/superpowers/|
+            \.github/prompts/opsx-[^/]+\.prompt\.md$|
+            \.github/skills/openspec-[^/]+/SKILL\.md$|
+            \.github/agents/pr-review\.agent\.md$
+          )
+        entry: npm run prettier --
       - id: pylint
         name: 🌟 Starring code with pylint
         language: system
