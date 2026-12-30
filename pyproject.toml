@@ -17,13 +17,13 @@ classifiers = [
   "Framework :: AsyncIO",
   "Intended Audience :: Developers",
   "Natural Language :: English",
-  "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
   "Programming Language :: Python :: 3",
   "Topic :: Software Development :: Libraries :: Python Modules",
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.13"
 dependencies = [
     "aiohttp>=3.8.1",
     "yarl>=1.7.2",
@@ -70,7 +70,7 @@ exclude_lines = [
 # free to run mypy on Windows, Linux, or macOS and get consistent
 # results.
 platform = "linux"
-python_version = "3.12"
+python_version = "3.13"
 
 # show error messages from unrelated files
 follow_imports = "normal"
@@ -154,6 +154,13 @@ ignore = [
   "ISC001",
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Preserve explicit generator type parameters while changing the Python baseline.
+"src/bsblan/_transport.py" = ["UP043"]
+"tests/test_circuit.py" = ["UP043"]
+"tests/test_pps.py" = ["UP043"]
+"tests/test_thermostat.py" = ["UP043"]
+
 [tool.ruff.lint.flake8-pytest-style]
 mark-parentheses = false
 fixture-parentheses = false
@@ -194,6 +201,7 @@ dev = [
     "pre-commit-hooks==6.0.0",
     "pylint==4.2.1",
     "python-dotenv==1.2.5",
+    "pyyaml==6.0.5",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov==7.1.0",

@@ -9,7 +9,7 @@ This file is the canonical AI agent guide for this repository.
 
 ## Environment
 
-- Python 3.12+
+- Python 3.13+
 - uv for Python dependency management
 - Node.js (used by formatting hooks)
 
