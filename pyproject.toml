@@ -195,7 +195,7 @@ dev = [
     "bandit==1.9.4",
     "codespell==2.4.3",
     "covdefaults==2.3.0",
-    "coverage==7.18.0",
+    "coverage==7.18.1",
     "ty==1.5.0",
     "prek==0.6.2",
     "pre-commit-hooks==6.0.0",
