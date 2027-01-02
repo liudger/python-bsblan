@@ -191,7 +191,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
-    "aresponses==3.1.0",
+    "aresponses==3.2.0",
     "bandit==1.9.4",
     "codespell==2.4.3",
     "covdefaults==2.3.0",
